@@ -2,7 +2,7 @@
 # plugins/addon.py  -- Fungsi tambahan (QR, mail merge, kurs, otp, seedata)
 # Taruh file ini di folder plugins/ (di samping exe). Fungsi publik (tanpa awalan _) otomatis muncul di dropdown.
 # =====================================================================
-PLUGIN_VERSION = 'v1.0.0'
+PLUGIN_VERSION = 'v1.0.1'
 
 import json
 import os
@@ -270,3 +270,9 @@ def reset_statuswork(instance, var):
         instance.log_message(f"ERROR: {e}", tag="red_tag")
     finally:
         instance.isdone = 1
+
+def getrandom(instance, var):
+    import random
+    instance.isdone=0
+    instance.log_message(f'Random number generated: {random.randint(0,100)}')
+    instance.isdone = 1
