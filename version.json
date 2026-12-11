@@ -28,7 +28,7 @@
   },
   "exe": {
     "version": "v3.0.0",
-    "url": "https://github.com/jey-neutron/auto-fasih-sm/releases/download/v3.0.0/Auto_Fasih_SM_dev.exe",
+    "url": "https://github.com/jey-neutron/auto-fasih-sm/releases/download/v3.0.0/Auto_Fasih_SM.exe",
     "sha256": "e7cb83b2fae75fb963869c0371574bc91147b9d34daf23cf459eddcde5ae0156"
   }
 }
