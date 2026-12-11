@@ -1,0 +1,163 @@
+# =====================================================================
+# plugins/kiap.py  -- KIAP / Kipapp
+# Taruh file ini di folder plugins/ (di samping exe). Fungsi publik (tanpa awalan _) otomatis muncul di dropdown.
+# =====================================================================
+PLUGIN_VERSION = 'v1.0.0'
+
+import sys
+import time
+import pandas as pd
+from concurrent.futures import ThreadPoolExecutor
+
+# fungsi inti dari core.py
+from core import (
+    __cleanup_worker,
+    __get_headers,
+    __get_playwright_page,
+    __read_csv_dflist,
+    __row_mainfunc,
+    __row_parent_worker,
+    __run_api_request,
+    CHROME_PORT,
+    MAX_WORKERS,
+)
+
+def kiap_getrkid(instance,var):
+    '''Get rkid dari Kipapp. Buka dulu page Rencana Kinerja yg ingin diambil rkid nya, masukkan url nya di Input Variabel Extra, abistu run ini'''
+    instance.isdone=0
+    try:
+        # get var
+        if var == 1 or 'kipapp.bps.go.id' not in str(var):
+            raise ValueError('Invalid input. Input url page Rencana Kinerja yg ingin diambil rkid-nya!')
+        # on this page, get matched url (mengandung rk) from reloading page
+        p_instance, ctx, page = __get_playwright_page()
+        target_url = "rk?skpid="
+        # goto page rk
+        # page.goto(var)
+        page.goto('https://kipapp.bps.go.id/#/perencanaan-rencana-kinerja')
+        instance.log_message('- Waiting, select Periode SKP yg ingin diambil rkid-nya','red_tag')
+        captured_req, api_url, api_payload, api_headers = __get_headers(page, target_url=target_url, reload=False)
+        # get response 
+        instance.log_message(f'- Noted, gettin rkid dari url dan skpid: {api_url}', 'green_tag')
+        instance.log_message(f'- Copy tu SKPID-nya buat dimasukin di csv input kegiatan', 'red_tag')
+        resp = __run_api_request(instance, ctx, "get", api_url, target_id=None, payload=api_payload, headers=api_headers)
+        if resp is None:
+            raise ValueError("API tidak mengembalikan data (Response is None)")
+        if 'success' in resp and resp['success'] in [False, "false"]:
+            raise ValueError(resp['message'])
+        
+        # resp = json.loads(response_json)
+        # total_hit = resp.get('totalHit', 0)
+        # instance.log_message(f"# Total data terdeteksi: {total_hit}")
+        result = []
+        for rk in resp:
+            result.append({
+                'rkid' : rk['rkid'],
+                'rencanakinerja' : rk['rencanakinerja'],
+                'namatim' : rk['namatim'],
+                'namaatasan' : rk['namaatasan']
+            })
+        # data[0] #rkid, rencanakinerja, namatim, namaatasan
+        df_rkid = pd.DataFrame(result)
+        
+        # added template addkeg
+        data_template = {
+            'id':['1','2','3','4','5','6'],
+            'skpid' : ['1405103','1405103','',"* dri 'skpid=' di url app Auto-Fasih",'* Yg bintang adalah kolom wajib. Format harus sama dengan contoh id 1 dan 2','* Isi seperti id 1 dan 2 di bawahnya. Hapus baris 1-6 ini jika sudah final'],    
+            'rkid': ['155103','165103','','* dri sheet sebelah','',''],
+            'kegiatan': ['Mengerjakan anomali','Submit','','*','',''],
+            'tanggal': ['2025-01-02','2022-01-02','','* yyyy-mm-dd','',''],
+            'tanggalselesai': ['2025-01-31','','','','',''],
+            'progres': ['100','10','','* isi 0-100','',''],
+            'jammulai': ['06:00','','','','',''],
+            'jamselesai': ['23:59','','','','',''],
+            'capaian': ['Anomali sudah selesai','Submit sudah 100%','','*','',''],
+            'datadukung': ['http://url','http://url','','* format url','',''],
+            'iscapaianskp': ['1','0','','* 1 jika masuk ke capaian skp','',''],
+        }
+        df_template = pd.DataFrame(data_template)
+
+        # Ekspor ke excel
+        nama_file_excel = 'TemplateKiap.xlsx'
+        with pd.ExcelWriter(nama_file_excel, engine='openpyxl') as writer:
+            # Sheet pertama dari data acak tadi
+            df_rkid.to_excel(writer, sheet_name='getrkid', index=False)
+            
+            # Sheet tambahan kedua dari dataframe lain
+            df_template.to_excel(writer, sheet_name='addkeg', index=False)
+        # pd.DataFrame(result).to_csv('temp.csv', index=False, sep=instance.pilsep.get())
+        instance.log_message(f'File saved to "{nama_file_excel}"', 'green_tag')
+
+    except Exception as e:
+        exc_type, exc_obj, exc_tb = sys.exc_info()
+        instance.log_message(f"# Terjadi error getrkid on: {str(exc_tb.tb_lineno)} ({str(e).split('Stacktrace:')[0]})", 'red_tag')
+    finally:
+        __cleanup_worker(instance, page, p_instance, remove_tmpfile=True)
+
+def kiap_addkeg(instance, var):
+    '''Add pelaksanaan kinerja di Kipapp dari excel yg diberikan (data.csv diganti TemplateKiap.xslx kalo gada perubahan). Masukkan niplama di Input Variabel. Isian rkid dan skpid sementara diperoleh dari fungsi kiap_getrkid. Kolom harus ada: id*(isi aja no urut), skpid*, rkid*, kegiatan*, tanggal*(yyy-mm-dd), tanggalselesai(yyy-mm-dd), progres*(0-100), jammulai, jamselesai, capaian*, datadukung*(url), iscapaianskp*(0/1). Yg gada * boleh kosongin aja.'''
+    filename = instance.filename_entry.get()
+
+    # 1. Baca csv dulu
+    kolwjb = {'skpid', 'rkid', 'kegiatan', 'tanggal', 'tanggalselesai',
+            'progres', 'jammulai', 'jamselesai', 'capaian', 'datadukung', 'iscapaianskp'}
+    df, dflist, lendf = __read_csv_dflist(
+        instance, filename, instance.pilsep.get(), kolwjb,
+        "Ada kolom yg tidak ditemukan di excel, silakan update dulu dan liat deskripsi. Nama kolom harus sama",
+        sheet_if_xlsx='addkeg'
+    )
+    if dflist is None:
+        return
+
+    idlog = 'kegiatan'
+    try:
+        row_indices = range(0, lendf)
+        target_url = 'https://kipapp.bps.go.id/api/v1/kegiatan'
+        if '340' not in str(var):
+            raise ValueError('NIP lama bener atau belum diinput?')
+
+        # 2. Baru connect playwright
+        p_instance, ctx, page = __get_playwright_page()
+        page.goto('https://kipapp.bps.go.id/#/home')
+        page.wait_for_load_state('networkidle') #get semua req dlu
+        captured_req, api_url, api_payload, api_headers = __get_headers(
+            page, f'https://kipapp.bps.go.id/api/v1/dashboard/rkpegawai?niplama={var}')
+        time.sleep(1)
+
+        page.goto(instance.getassets('index.html'))
+        page.evaluate("document.body.setAttribute('data-status', 'running')")
+
+        with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+            futures = []
+            for idx, i in enumerate(row_indices):
+                if dflist[i]['status_work'] in [True, "True"]:
+                    instance.log_message(f"[tab:0] {i}/{lendf-1} | {str(dflist[i][idlog])[:20]} | Done, skip")
+                    continue
+                elif dflist[i]["rkid"] in [None, "", "skip", "SKIP", '-']:
+                    instance.log_message(f"[tab:0] {i}/{lendf-1} | {str(dflist[i][idlog])[:20]} | No RKID, skip")
+                    continue
+                #keys = ["skpid", "rkid", "kegiatan", "tanggal", "tanggalselesai",
+                #        "progres", "jammulai", "jamselesai", "capaian", "datadukung", "iscapaianskp"]
+                keys = list(kolwjb)
+                payload = {key: (None if pd.isna(dflist[i][key]) or dflist[i][key] == 'nan' else dflist[i][key]) for key in keys}
+                worker_id = (idx % MAX_WORKERS) + 1
+                try:
+                    f = executor.submit(
+                        __row_mainfunc, i, instance, lendf, dflist, idlog, filename, None,
+                        api_headers, False, worker_id, CHROME_PORT,
+                        True, 'post', target_url=target_url, payload=payload
+                    )
+                    futures.append(f)
+                except Exception as e_submit:
+                    instance.log_message(f"Gagal memasukkan index-{i} ke Thread Pool: {e_submit}", "red_tag")
+            instance.log_message(f"# {len(futures)} work mengantre ({MAX_WORKERS} tab)...")
+
+            __row_parent_worker(instance, futures, page)
+
+        instance.log_message(f"# DONEEE file {filename} updated ---------------------------------")
+    except Exception as e:
+        exc_type, exc_obj, exc_tb = sys.exc_info()
+        instance.log_message(f"# Terjadi error on line: {str(exc_tb.tb_lineno)} ({str(e).split('Stacktrace:')[0]})", 'red_tag')
+        instance.log_message(f"Error di thread data kiap: {e}", tag="red_tag")
+    finally:
+        __cleanup_worker(instance, page, p_instance, remove_tmpfile=False)

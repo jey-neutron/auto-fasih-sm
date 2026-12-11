@@ -1,0 +1,34 @@
+{
+  "core": {
+    "version": "v3.0.0",
+    "url": "https://raw.githubusercontent.com/jey-neutron/auto-fasih-sm/masterv3/core/core.py",
+    "sha256": "16b8c9a13a957f63cdb8f4f17b363f7f66bc29f85096fc50fbca6bdde0d9f458"
+  },
+  "plugins": {
+    "addon.py": {
+      "version": "v1.0.0",
+      "url": "https://raw.githubusercontent.com/jey-neutron/auto-fasih-sm/masterv3/plugins/addon.py",
+      "sha256": "9f6675bdc81936dc6710498b757335b7286aa0667662804bcf98f1cb31cc8b5b"
+    },
+    "fsh.py": {
+      "version": "v1.0.0",
+      "url": "https://raw.githubusercontent.com/jey-neutron/auto-fasih-sm/masterv3/plugins/fsh.py",
+      "sha256": "5c12d804ff041738adc72701c1c597af567208575099987d37b0fca41a300180"
+    },
+    "kiap.py": {
+      "version": "v1.0.0",
+      "url": "https://raw.githubusercontent.com/jey-neutron/auto-fasih-sm/masterv3/plugins/kiap.py",
+      "sha256": "3797cc633b6f79b1efc3d6765ecae4c95e607b8f2e9f575a9024697f71637b01"
+    },
+    "mitra.py": {
+      "version": "v1.0.0",
+      "url": "https://raw.githubusercontent.com/jey-neutron/auto-fasih-sm/masterv3/plugins/mitra.py",
+      "sha256": "e7a00d3fccc9d134f11ef45f8a674206a6d4ac68e035e9ccad3a56daf2aeb07b"
+    }
+  },
+  "exe": {
+    "version": "v3.0.0",
+    "url": "https://github.com/jey-neutron/auto-fasih-sm/releases/download/v3.0.0/Auto_Fasih_SM_dev.exe",
+    "sha256": "e7cb83b2fae75fb963869c0371574bc91147b9d34daf23cf459eddcde5ae0156"
+  }
+}
