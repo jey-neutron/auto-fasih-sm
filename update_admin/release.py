@@ -9,7 +9,7 @@ import sys
 
 REPO_RAW_BASE = "https://raw.githubusercontent.com/jey-neutron/auto-fasih-sm/masterv3"
 RELEASE_URL_FMT = "https://github.com/jey-neutron/auto-fasih-sm/releases/download/{tag}/{exe_name}"
-EXE_NAME = "Auto_Fasih_SM_dev.exe"
+EXE_NAME = "Auto_Fasih_SM.exe"
 
 VER_RE = re.compile(r"^(?:CORE_VERSION|PLUGIN_VERSION|EXE_VERSION)\s*=\s*['\"]([^'\"]+)['\"]", re.M)
 
