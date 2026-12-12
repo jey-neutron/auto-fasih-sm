@@ -3,8 +3,17 @@
 # File ini di-load dari LUAR exe oleh pluginloader.py, jadi bisa di-patch tanpa compile ulang.
 # Plugin (plugins/*.py) mengambil fungsi inti dari sini: `from core import __check_stop, ...`
 # =====================================================================
-# konfig var
-CORE_VERSION = 'v3.0.0' 
+import os
+
+# =====================================================================
+# KONFIGURASI USER (Silakan ubah jika lokasi Chrome berbeda)
+# =====================================================================
+USER_BROWSER_PATH = r"C:\chrome-win\chrome.exe" 
+
+# =====================================================================
+# KONFIGURASI SISTEM
+# =====================================================================
+CORE_VERSION = 'v3.0.1' 
 APP_VERSION = CORE_VERSION  # alias, dipakai ver() & judul window
 TIMEOUT_REQUEST = 60000 #ms
 ROW_REQUEST = 50 #jml row yg diambil dari request getlistdata
@@ -12,7 +21,29 @@ MAX_WORKERS = 3 #jml tab/worker
 MAX_RETRY = 30 #jml error trus retrying
 CHROME_PORT = "http://localhost:9222"
 BROWSER_TYPE = "chromium"
-BROWSER_PATH = r"C:\chrome-win\chrome.exe"
+
+def __cari_browser_path(custom_path):
+    # 1. Cek inputan user terlebih dahulu (jika diisi dan filenya ada)
+    if custom_path and os.path.exists(custom_path):
+        return custom_path
+
+    # 2. Fallback: Cek lokasi instalasi default Chrome & Edge di Windows
+    default_paths = [
+        os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe"),      # Chrome 64-bit
+        os.path.expandvars(r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"), # Chrome 32-bit
+        os.path.expandvars(r"%LocalAppData%\Google\Chrome\Application\chrome.exe"),      # Chrome User-level
+        os.path.expandvars(r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"),# Edge 64-bit
+        os.path.expandvars(r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"),     # Edge Alternatif
+    ]
+    
+    for path in default_paths:
+        if os.path.exists(path):
+            return path
+
+    # 3. Jika tetap tidak ketemu, kembalikan inputan awal agar error-nya jelas
+    return custom_path
+
+BROWSER_PATH = __cari_browser_path(USER_BROWSER_PATH)
 
 # diisi otomatis oleh pluginloader.load_all() -> dipakai help() & ver()
 PLUGINS = {}      # {'mitra.py': {'version': ..., 'funcs': {nama: docstring}}}
