@@ -2,7 +2,7 @@
 # plugins/fsh.py  -- Fasih-SM (assignment, tandai wilayah, getdata*)
 # Taruh file ini di folder plugins/ (di samping exe). Fungsi publik (tanpa awalan _) otomatis muncul di dropdown.
 # =====================================================================
-PLUGIN_VERSION = 'v1.0.0'
+PLUGIN_VERSION = 'v1.0.2'
 
 import json
 import random
@@ -25,7 +25,7 @@ def get_jml_assignment (instance, var):
     instance.isdone=0
     try:
         p_instance, ctx, page = __get_playwright_page() #konek ke playwr
-        target_url = "https://fasih-sm.bps.go.id/app/api/analytic/api/v2/assignment/report-progress-by-responsibility"
+        target_url = "https://fasih-sm.bps.go.id/app/api/analytic/api/v1/user-progress/progress-users-by-role"
         # get req payload from reloading page
         instance.log_message('# Silakan klik REKAP PETUGAS trus PPL/PML trus tombol refresh di sebelah pencarian (bukan refresh page)', 'red_tag')
         captured_req, api_url, api_payload, api_headers = __get_headers(page, target_url=target_url, reload=False)
@@ -56,15 +56,18 @@ def get_jml_assignment (instance, var):
                     break
                 # 2. Loop per email pencacah
                 for item in content:
-                    if item.get("isPencacah") in [True,'true']:
+                    # if item.get("isPencacah") in [True,'true']:
+                    if item.get("roleName") == "Pencacah":
                         email = item.get("email")
                         
                         # 3. Loop regionSummary untuk mengambil region code & breakdown
-                        for region in item.get("regionSummary", []):
+                        # for region in item.get("regionSummary", []):
+                        for region in (item.get("regionSummary") or []):
                             region_code = region.get("regionCode")
                             region_total = region.get("total")
                             
-                            for status_item in region.get("statusBreakdown", []):
+                            # for status_item in region.get("statusBreakdown", []):
+                            for status_item in (region.get("statusBreakdown") or []):
                                 all_rows.append({
                                     "email": email,
                                     "regionCode": region_code,
@@ -82,7 +85,8 @@ def get_jml_assignment (instance, var):
             
             else:
                 instance.log_message(f"API mengembalikan success: false pada halaman {current_page}", 'red_tag')
-                raise ValueError(resp['message'])
+                # raise ValueError(resp['message'])
+                raise ValueError(resp.get('message', 'Terjadi kesalahan tanpa pesan dari server'))
                 
             # Jeda tipis-tipis (politeness policy) agar server tidak mendeteksi serangan
             time.sleep(random.uniform(1.5, 5.0))

@@ -13,7 +13,7 @@ USER_BROWSER_PATH = r"C:\chrome-win\chrome.exe"
 # =====================================================================
 # KONFIGURASI SISTEM
 # =====================================================================
-CORE_VERSION = 'v3.0.1' 
+CORE_VERSION = 'v3.0.2' 
 APP_VERSION = CORE_VERSION  # alias, dipakai ver() & judul window
 TIMEOUT_REQUEST = 60000 #ms
 ROW_REQUEST = 50 #jml row yg diambil dari request getlistdata
@@ -318,22 +318,38 @@ def __run_api_request(instance, context, method, target_url, target_id, msg="", 
 
         # 4. HANDLE RESPONSE (Dipakai bersama)
         if response.ok:
-            response_json = response.json()
+            raw_text = response.text()
+            
+            # Cek jika server membalas body kosong
+            if not raw_text or not raw_text.strip():
+                log_message(f"{prefix_log}- Warning: {method} status {response.status} tapi body kosong!", 'red_tag')
+                return None
+
+            try:
+                response_json = json.loads(raw_text)
+            except json.JSONDecodeError:
+                # Cetak 200 karakter pertama untuk melihat isi asli dari server (misal HTML login)
+                preview = raw_text[:200].replace('\n', ' ')
+                log_message(f"{prefix_log}- Gagal parse JSON! Isi asli: {preview}", 'red_tag')
+                return None
+
             log_message(f"{prefix_log}- {msg} success!")
             
             # Jika GET, simpan ke file JSON
             if method == "GET":
                 with open(filename, "w", encoding="utf-8") as f:
                     json.dump(response_json, f, indent=4, ensure_ascii=False)
-                #log_message(f"- Data disimpan ke '{filename}'")
                 
             return response_json
         else:
             log_message(f"{prefix_log}- {method} Gagal! Status: {response.status} - {response.text()}")
             return None
 
+
     except Exception as e:
-        log_message(f"{prefix_log}- Error pada {method} request: {str(e).split('Call log:')[0]}")
+        exc_type, exc_obj, exc_tb = sys.exc_info()
+
+        log_message(f"{prefix_log}- Error pada {method} request on line {str(exc_tb.tb_lineno)}: {str(e).split('Call log:')[0]}")
         return None
 
 # Function penunjang get header utk diinject
