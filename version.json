@@ -11,9 +11,9 @@
       "sha256": "c4c754665556f4e677fe3250982cc91f198086d8bcb806635055b87f6cbba655"
     },
     "fsh.py": {
-      "version": "v1.0.0",
+      "version": "v1.0.1",
       "url": "https://raw.githubusercontent.com/jey-neutron/auto-fasih-sm/masterv3/plugins/fsh.py",
-      "sha256": "7b83ee34bb7d787e34f69dd1312c8e6f41abb1dc885fa5abaf42402dfbedf579"
+      "sha256": "c8e2ee70df643932f0ecb2376da7d72d4b1799718625739572c9c06654536467"
     },
     "kiap.py": {
       "version": "v1.0.0",
