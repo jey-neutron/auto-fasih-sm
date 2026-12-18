@@ -2,7 +2,7 @@
 # plugins/fsh.py  -- Fasih-SM (assignment, tandai wilayah, getdata*)
 # Taruh file ini di folder plugins/ (di samping exe). Fungsi publik (tanpa awalan _) otomatis muncul di dropdown.
 # =====================================================================
-PLUGIN_VERSION = 'v1.0.0'
+PLUGIN_VERSION = 'v1.0.1'
 
 import json
 import random
@@ -25,7 +25,7 @@ def get_jml_assignment (instance, var):
     instance.isdone=0
     try:
         p_instance, ctx, page = __get_playwright_page() #konek ke playwr
-        target_url = "https://fasih-sm.bps.go.id/app/api/analytic/api/v2/assignment/report-progress-by-responsibility"
+        target_url = "https://fasih-sm.bps.go.id/app/api/analytic/api/v1/user-progress/progress-users-by-role"
         # get req payload from reloading page
         instance.log_message('# Silakan klik REKAP PETUGAS trus PPL/PML trus tombol refresh di sebelah pencarian (bukan refresh page)', 'red_tag')
         captured_req, api_url, api_payload, api_headers = __get_headers(page, target_url=target_url, reload=False)
