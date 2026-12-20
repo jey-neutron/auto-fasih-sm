@@ -151,7 +151,7 @@ class AutoApp:
         self.PORT = int(self.CHROME_PORT.rsplit(":", 1)[1])   # 9222
         
         # konfigurasi variabel
-        usersso, passso, approv, msgsso, helper, linksaved = self.load_credentials() 
+        usersso, passso, approv, msgsso, helper, linksaved, varinput = self.load_credentials() 
         self.helper = helper
         self.playwright_instance = None
         self.page = None
@@ -399,7 +399,7 @@ class AutoApp:
         self.refresh_btn.pack(side=tk.RIGHT)
         self.refresh_dropdown_functions() # run first time
         # end combobox ======
-        self.create_input_field("Variabel Extra:", "Variabel opsional tambahan...", "var_input_entry", self.func2_frame)
+        self.create_input_field("Variabel Extra:", "Variabel opsional tambahan...", "var_input_entry", self.func2_frame, value=varinput)
         
         # Variabel kontrol untuk menyimpan nilai radiobutton yang dipilih
         self.val_approv = tk.IntVar(value=1)
@@ -809,10 +809,16 @@ class AutoApp:
 
             # Kita filter: hanya mengambil yang berupa fungsi/callable DAN bukan fungsi bawaan sistem (tidak diawali '_')
             # Jika 'res' berbentuk Module / Class Instance / Namespace Object
-            if isinstance(res, dict): # // opt delete?
+            HDR = "── "
+            if isinstance(res, dict):
+                groups = {}
                 for key, val in res.items():
                     if not key.startswith('_') and callable(val) and key not in exclude_fun_list:
-                        all_functions.append(key)
+                        groups.setdefault(val.__module__, []).append(key)   # 'core' / 'plugins.mitra'
+                for mod in sorted(groups, key=lambda m: (m != 'core', m)):  # core dulu, lalu plugin A-Z
+                    nama = 'core.py' if mod == 'core' else mod.split('.')[-1] + '.py'
+                    all_functions.append(f"{HDR}{nama} ──")
+                    all_functions.extend(sorted(groups[mod]))
             # jika res adalah Objek / Module / Namespace -> need recode
                             
             # 3. Update nilai ke dalam Combobox
@@ -832,7 +838,11 @@ class AutoApp:
     
     # --on select combobox
     def on_select(self, event):
-        input_pil = self.extra_input_entry.get() 
+        input_pil = self.extra_input_entry.get()
+        if input_pil.startswith("── "):                      # header, bukan fungsi
+            self.extra_input_entry.set(getattr(self, "_last_pick", ' (Input opsional...)'))
+            return
+        self._last_pick = input_pil
         fungsi_asli = external_funcs.get(input_pil)
         
         if input_pil == ' (Input opsional...)':
@@ -946,7 +956,7 @@ class AutoApp:
 
     # --- load user ---
     def load_credentials(self):
-        '''return username, password, pil_approval, message_sso, helper_func'''
+        '''return username, password, pil_approval, message_sso, helper_func, link, var_input'''
         try:
             # if getattr(sys, 'frozen', False):
             #     current_dir = os.path.dirname(sys.executable)
@@ -965,7 +975,8 @@ class AutoApp:
                     "password": "pass",
                     "pil_approval": "nonapprov",
                     "helper_func": "",
-                    "link": "https://fasih-sm.bps.go.id"
+                    "link": "https://fasih-sm.bps.go.id",
+                    "var_input" : ""
                 }
                 path_default = path1
                 with open(path_default, 'w', encoding='utf-8') as f:
@@ -973,7 +984,7 @@ class AutoApp:
                     
                 # self.log_message("Template tempuser.txt berhasil dibuat. Silakan isi datanya!")
                 # msg.showinfo("Info Aplikasi", "Template tempuser.txt berhasil dibuat")
-                return False, False, False, "Dummy", False, False
+                return False, False, False, "Dummy", False, False, False
 
             with open(path, 'r', encoding='utf-8') as f:
                 data = json.load(f)
@@ -990,8 +1001,9 @@ class AutoApp:
                 pil_approval = clean_val(data.get("pil_approval"))
                 helper_func = clean_val(data.get("helper_func"))
                 link = clean_val(data.get("link"))
+                var_input = clean_val(data.get("var_input"))
                 
-                return username, password, pil_approval, "Loaded", helper_func, link
+                return username, password, pil_approval, "Loaded", helper_func, link, var_input
         except Exception as e:  
             # self.log_message(f'Gagal load sso saved ({e})')
             msg.showerror("Error Aplikasi", f"Gagal load sso saved ({e})")
