@@ -97,9 +97,15 @@ def get_jml_assignment (instance, var):
                 
         # Convert ke Pandas DataFrame dan Export ke CSV
         if all_rows:
+            # rename
+            filename = instance.filename_entry.get()
+            if filename and not filename.lower().endswith(".csv"):
+                filename += ".csv"
+            filenamemod = 'pencacah_summary_paginated.csv' if filename == 'data.csv' else filename
+            # export
             df = pd.DataFrame(all_rows)
-            df.to_csv("pencacah_summary_paginated.csv", index=False, sep=instance.pilsep.get())
-            instance.log_message("# Berhasil! Data dari semua halaman telah diexport ke 'pencacah_summary_paginated.csv'", 'green_tag')
+            df.to_csv(filenamemod, index=False, sep=instance.pilsep.get())
+            instance.log_message(f"# Berhasil! Data dari semua halaman telah diexport ke '{filenamemod}'", 'green_tag')
         else:
             instance.log_message("# Tidak ada data yang berhasil dikumpulkan.")
 
