@@ -2,19 +2,25 @@
 # plugins/mitra.py  -- Manajemen mitra
 # Taruh file ini di folder plugins/ (di samping exe). Fungsi publik (tanpa awalan _) otomatis muncul di dropdown.
 # =====================================================================
-PLUGIN_VERSION = 'v1.0.0'
+PLUGIN_VERSION = 'v1.0.1'
 
 import ast
 import json
 import time
 import pandas as pd
 from lzstring import LZString
-from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+# from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+from pathlib import Path
+import re
+import sys
+from playwright.sync_api import Error as PlaywrightError, Page, TimeoutError as PlaywrightTimeoutError
 
 # fungsi inti dari core.py
 from core import (
     __check_stop,
     __get_playwright_page,
+    __get_headers,
 )
 
 def mitra_geturl(instance=None,var='[]'):
@@ -167,3 +173,114 @@ def mitra_addpenawaran(instance, var):
 
 
     log_message('SLESE')
+
+
+def _resolve_root_dir() -> Path:
+    # Jika jalan dari main.exe (PyInstaller / frozen)
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+
+    # Jika jalan dari source: .../root/plugins/export.py -> parents[1] adalah .../root
+    export_dir = Path(__file__).resolve().parent
+    if export_dir.name == "plugins":
+        return export_dir.parent
+
+    # Fallback ke working directory saat run
+    return Path.cwd().resolve()
+
+
+def _klik_aman(locator, label: str, timeout: int = 10_000, opsional: bool = False) -> bool:
+    try:
+        locator.wait_for(state="visible", timeout=timeout)
+        locator.click(timeout=timeout)
+        return True
+    except PlaywrightTimeoutError:
+        if opsional:
+            return False
+        raise RuntimeError(f"Timeout saat menunggu/klik '{label}'.")
+    except PlaywrightError as exc:
+        if opsional:
+            return False
+        raise RuntimeError(f"Gagal klik '{label}': {exc}") from exc
+
+
+def _export_undangan( instance,
+    page: Page,
+    namafile_tujuan: str = "hasil_mitra.xlsx",
+    tunggu_sync_detik: float = 2.0,
+    root_dir: Path | str | None = None,
+) -> Path:
+    base_dir = Path(root_dir).resolve() if root_dir is not None else _resolve_root_dir()
+    base_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Cek login: klik SSO hanya jika tombolnya memang muncul
+    # btn_sso = page.get_by_role("button", name="Masuk via SSO")
+    # sudah_klik_sso = _klik_aman(btn_sso, "Masuk via SSO", timeout=3_000, opsional=True)
+    # if sudah_klik_sso:
+    #     page.wait_for_load_state("networkidle", timeout=15_000)
+
+    # # 2. Navigasi menu
+    # _klik_aman(page.locator("a").filter(has_text=re.compile(r"^Rekrutmen$")), "Menu Rekrutmen")
+    # _klik_aman(page.locator("a").filter(has_text="Rekrutmen Periodik"), "Menu Rekrutmen Periodik")
+    # _klik_aman(page.locator("a").filter(has_text="Pendaftar"), "Menu Pendaftar")
+    # _klik_aman(page.get_by_role("link", name="Prestasi"), "Link Prestasi")
+
+    # # 3. Tab (tanpa angka mati agar tidak jebol saat jumlah berubah)
+    # tab_undangan = page.get_by_role("tab", name=re.compile(r"Daftar Undangan Terkirim", re.I))
+    # _klik_aman(tab_undangan, "Tab Daftar Undangan Terkirim")
+
+    # # 4. Sync Undangan
+    # _klik_aman(page.get_by_role("button", name="Sync Undangan"), "Tombol Sync Undangan")
+    # if tunggu_sync_detik > 0:
+    #     time.sleep(tunggu_sync_detik)
+    target_url = "https://sobat-api.bps.go.id"  #/recruitment/recruitment.v1.RecruitmentService/ListPrestigeRoster"
+    # get req payload from reloading page
+    instance.log_message('# Silakan klik balik tab 2','red_tag')
+    captured_req, api_url, api_payload, api_headers = __get_headers(page, target_url=target_url, reload=False)
+
+    # 5. Download via Playwright
+    try:
+        with page.expect_download(timeout=30_000) as download_info:
+            _klik_aman(page.get_by_role("button", name="Ekspor Excel"), "Tombol Ekspor Excel")
+        download = download_info.value
+    except Exception as exc:
+        raise RuntimeError(f"Gagal menangkap download Excel: {exc}") from exc
+
+    # 6. Simpan ke root/
+    suggested = download.suggested_filename or ""
+    target_path = base_dir / namafile_tujuan
+    if target_path.suffix == "" and "." in suggested:
+        target_path = target_path.with_suffix(Path(suggested).suffix.lower())
+
+    try:
+        download.save_as(str(target_path))
+        if not target_path.exists() or target_path.stat().st_size == 0:
+            raise RuntimeError(f"File hasil save_as kosong/tidak ada: {target_path}")
+    except Exception as exc:
+        raise RuntimeError(f"Gagal menyimpan file ke {target_path}: {exc}") from exc
+
+    return target_path
+
+ROOT_DIR = (
+    Path(sys.executable).resolve().parent
+    if getattr(sys, "frozen", False)
+    else Path(__file__).resolve().parent.parent
+)
+
+def export_mitra(instance, var) -> None:
+    '''Export/download mitra kelola-sobat progres penerimaan penawaran, pakai NonApprov. Silakan login kelola-sobat sampai menu tab undangan terkirim dan sudah sync, trus klik tab1'''
+    instance.isdone=0
+    p_instance, ctx, page = __get_playwright_page() #konek ke playwr
+    try:
+        file_hasil = _export_undangan(instance,
+            page=page,
+            namafile_tujuan="mitr.xlsx",
+            tunggu_sync_detik=2.0,
+            root_dir=ROOT_DIR,
+        )
+        # Upload manual di sini: pakai file_hasil.name + var tambahan kamu
+        instance.log_message(f"Tersimpan di root: {file_hasil}",'green_tag')
+        instance.isdone=1
+    except Exception as err:
+        page.screenshot(path=str(ROOT_DIR / "error_export.png"), full_page=True)
+        raise
