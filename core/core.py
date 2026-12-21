@@ -14,7 +14,7 @@ USER_BROWSER_PATH = r"C:\chrome-win\chrome.exe"
 # =====================================================================
 # KONFIGURASI SISTEM
 # =====================================================================
-CORE_VERSION = 'v3.1.1'
+CORE_VERSION = 'v3.1.2'
 APP_VERSION = CORE_VERSION         # alias, dipakai ver() & judul window
 
 # --- Request & worker ---
@@ -59,6 +59,7 @@ REAUTH_PAUSE = (20.0, 40.0)    # jeda setelah re-auth sukses
 
 # --- Deteksi error (cocokkan teks respons/exception, huruf kecil) ---
 BOT_MARKERS = ("bot detected", "bot_detected", "f5_cspm", "challenges.f5.com", "f5challenge")
+BOT_RETRIES = 3
 TRANSIENT_MARKERS = ("429", "502", "503", "504", "408", "timeout", "timed out",
                     "http/2 stream", "unexpected eof", "connection")
 REAUTH_MARKERS = ("401", "403", "405")
@@ -148,11 +149,27 @@ def help(instance, var=''):
             for err in LOAD_ERRORS:
                 instance.log_area.insert("end", f"[!] gagal load: {err}\n", "red_tag")
 
-            instance.log_area.insert("end", f"\n[-] NOTE Tambahan:")
-            instance.log_area.insert("end", f"\n[-] Get List Data khusus buat fasih-sm aja")
-            instance.log_area.insert("end", f"\n[-] Kosongin 'Fungsi Tambahan'/Pilih 'opsional' jika misal mau approval aja tanpa get data fasih-sm")
-            instance.log_area.insert("end", f"\n[-] Anda bisa mengganti isian default username sso dengan mengisi file 'tempuser.txt' ")
+            instance.log_area.insert("end", "\n[-] NOTE Tambahan:")
+            instance.log_area.insert("end", "\n[-] Get List Data khusus buat fasih-sm aja")
+            instance.log_area.insert("end", "\n[-] Kosongin 'Fungsi Tambahan'/Pilih 'opsional' jika misal mau approval aja tanpa get data fasih-sm")
+            instance.log_area.insert("end", "\n[-] Anda bisa mengganti isian default username sso dengan mengisi file 'tempuser.txt' ")
+            
+            instance.log_area.insert("end", "\n\n[-] Format variable extra di Get List Data:")
+            
+            format_extra = [
+                ("''", " → perilaku lama."),
+                ("'getall'", " → ikut filter UI."),
+                ("'getall:51,5103'", " → wilayah ditentukan lewat kode. Bisa sampai level region 4"),
+                ("'getall@<groupId>'", " → groupId diisi langsung. Deteksi dan listener dilewati, jadi kamu tidak perlu klik level wilayah dulu."),
+                ("'getall@<groupId>:51,5103'", " → kombinasi keduanya.")
+            ]
+            for kode, ket in format_extra:
+                instance.log_area.insert("end", "\n    ")
+                instance.log_area.insert("end", kode, "red_tag")
+                instance.log_area.insert("end", ket)
+            
             instance.log_area.insert("end", "\n")
+            instance.log_area.see("end")
             instance.isdone = 1
         return exclude_fun_list
     except Exception as e:
@@ -183,14 +200,41 @@ def getrandomcat(instance, var=1):
     instance.log_area.see("end")
     __check_stop(instance)
 
-def render(instance,var):
-    """Memanggil index.html dengan pilihan variable terlampir, var='done', 'running', 'ready' """
-    p_instance, ctx, page = __get_playwright_page() #konek ke playwr
+def __open_ui_tab(instance, ctx, status='running', front=False):
+    """Buka/pakai tab UI (index.html) tanpa menyentuh tab Fasih. Raise bila gagal (tab kosong ditutup)."""
+    url = instance.getassets('index.html')
+    instance.log_message(f"# UI url: {url} | tab terbuka: {[pg.url[:50] for pg in ctx.pages]}")
+    if not url:
+        raise ValueError("getassets() gagal: folder assets/index.html tidak ketemu")
+    ui = next((pg for pg in ctx.pages if pg.url == url), None)
+    created = ui is None
+    if created:
+        ui = ctx.new_page()
+    try:
+        ui.goto(url, wait_until='domcontentloaded', timeout=15000)
+        if status != 1:
+            ui.evaluate(f"document.body.setAttribute('data-status', '{status}')")
+        if front:
+            ui.bring_to_front()
+    except Exception:
+        if created:
+            try:
+                ui.close()
+            except Exception:
+                pass
+        raise
+    return ui
+
+def render(instance, var):
+    """Memanggil index.html dengan pilihan variable terlampir, var='done', 'running', 'ready'.
+    Dibuka di tab UI sendiri (tab Fasih tidak disentuh). Butuh __open_ui_tab dari get_list_data_v2.py."""
+    p_instance, ctx, page = __get_playwright_page()  # konek ke playwr
     instance.log_message(f'Rendering HTML. Var="done", "running", "ready". Chosen: {var} ')
-    page.goto(instance.getassets('index.html'))
-    if var != 1:
-        page.evaluate(f"document.body.setAttribute('data-status', '{var}')")
-    instance.log_message('Selesai')
+    try:
+        __open_ui_tab(instance, ctx, var, front=True)
+        instance.log_message('Selesai')
+    except Exception as e:
+        instance.log_message(f'Gagal render: {str(e)[:150]}', 'red_tag')
     __check_stop(instance)
 
 
@@ -321,11 +365,11 @@ def __browser_request(instance, fpage, method, url, headers, payload=None, prefi
     hdr.setdefault('accept', 'application/json')
     hdr.setdefault('x-requested-with', 'XMLHttpRequest')
     body = None
-    if method == 'GET':
+    if method in ('GET', 'PUT'):  # PUT: data lewat query string (sama seperti __run_api_request)
         if payload:
             url = f"{url}?{urlencode(payload)}"
     else:
-        body = json.dumps(payload)
+        body = json.dumps(payload, default=str)
         if not any(k.lower() == 'content-type' for k in hdr):
             hdr['content-type'] = 'application/json'
 
@@ -349,7 +393,7 @@ def __browser_request(instance, fpage, method, url, headers, payload=None, prefi
     }"""
     try:
         res = fpage.evaluate(js, {'method': method, 'url': url, 'headers': hdr, 'body': body,
-                                  'timeout': int(TIMEOUT_REQUEST)})
+                                'timeout': int(TIMEOUT_REQUEST)})
     except Exception as e:  # mis. halaman reload oleh F5 saat evaluate
         try:
             fpage.wait_for_load_state('load', timeout=15000)
@@ -360,7 +404,7 @@ def __browser_request(instance, fpage, method, url, headers, payload=None, prefi
 
     status, text = res.get('status', 0), res.get('text', '')
     instance.log_message(f"{prefix_log}- {method} {status} {time.monotonic() - t0:.1f}s"
-                         + ("" if 200 <= status < 300 else f" | {text[:80]!r}"))
+                        + ("" if 200 <= status < 300 else f" | {text[:80]!r}"))
     if status in (401, 403, 405) or __is_bot_text(text):
         raise BotDetected(f"HTTP {status}: {text[:100]!r}")
     if status == 429:
@@ -779,10 +823,10 @@ def __fetch_by_region_tree(instance, fpage, api_url, payload, headers, group_id,
 
     if level > MAX_REGION_LEVEL:
         raise ValueError(f"[{label}] masih {total} baris (> {SERVER_ROW_CAP}) sampai level desa. "
-                         f"Persempit filter wilayah di Fasih.")
+                        f"Persempit filter wilayah di Fasih.")
 
     children = __list_region_children(instance, fpage, api_url, group_id, level, parent_fullcode,
-                                      headers, prefix_log=pfx)
+                                    headers, prefix_log=pfx)
     if not children:
         raise ValueError(f"[{label}] {total} baris > {SERVER_ROW_CAP} tapi tidak ada anak wilayah level {level}")
 
@@ -794,7 +838,7 @@ def __fetch_by_region_tree(instance, fpage, api_url, payload, headers, group_id,
         child_payload.setdefault('assignmentExtraParam', {})[f'region{level}Id'] = ch.get('id')
         child_label = f"L{level} {ch.get('fullCode')} {ch.get('name')}"
         rows, ctotal = __fetch_by_region_tree(instance, fpage, api_url, child_payload, headers, group_id,
-                                              level + 1, ch.get('fullCode') or '', page, child_label)
+                                            level + 1, ch.get('fullCode') or '', page, child_label)
         if ctotal < 0:  # dilewati (sudah di checkpoint): tanpa jeda
             continue
         all_rows.extend(rows)
@@ -860,12 +904,10 @@ def __get_list_data(instance, namadf, mode="w", sep=',', var=''):
         fpage = page
         _RL['fasih_url'] = page.url
         try:
-            ui_page = ctx.new_page()
-            ui_page.goto(instance.getassets('index.html'))
-            ui_page.evaluate("document.body.setAttribute('data-status', 'running')")
+            ui_page = __open_ui_tab(instance, ctx, 'running')
         except Exception as e:
             ui_page = None
-            instance.log_message(f"# Tab UI gagal dibuka ({str(e)[:80]}), lanjut tanpa UI", "red_tag")
+            instance.log_message(f"# Tab UI gagal dibuka ({str(e)[:100]}), lanjut tanpa UI", "red_tag")
         _RL['hdr_targets'] = [(api_headers, lambda h: dict(h))]
         instance.log_message("# Tab Fasih dipakai untuk request. Tab UI dibuka terpisah.")
 
@@ -896,7 +938,7 @@ def __get_list_data(instance, namadf, mode="w", sep=',', var=''):
 
             # checkpoint: signature = file + var + filter wilayah efektif
             sig = json.dumps({'f': os.path.basename(namadf), 'var': var,
-                              'ex': base_payload.get('assignmentExtraParam') or {}}, sort_keys=True, default=str)
+                                'ex': base_payload.get('assignmentExtraParam') or {}}, sort_keys=True, default=str)
             resume_rows, done_set = __ckpt_load(instance, namadf, sig)
             _RL['ckpt'] = {'namadf': namadf, 'sig': sig, 'done': done_set}
             __ckpt_flush(_RL['ckpt'])
@@ -937,7 +979,7 @@ def __get_list_data(instance, namadf, mode="w", sep=',', var=''):
 
     except (BotDetected, ServerUnhealthy) as e:
         instance.log_message(f"# BERHENTI: {e}. Progress tersimpan di checkpoint. "
-                             f"Login ulang lalu jalankan lagi dengan var & filter yang sama untuk melanjutkan.", "red_tag")
+                            f"Login ulang lalu jalankan lagi dengan var & filter yang sama untuk melanjutkan.", "red_tag")
     except Exception as e:
         import sys
         exc_type, exc_obj, exc_tb = sys.exc_info()
@@ -1169,10 +1211,56 @@ global_hitretry = 0
 _RL = {'cooldown_until': 0.0, 'consec_429': 0}  # state rate-limit global
 _tl = threading.local()  # penanda stagger per worker thread
 
-def __request_refresh():
-    """Minta parent refresh page utama, worker ini ikut menunggu sampai selesai."""
+def __reset_worker_state(site_url=None):
+    """Reset state anti-bot untuk run baru (dipakai __mainfunc dan kiap_addkeg)."""
+    global global_hitapi_counter
+    worker_abort.clear()
+    worker_resume_on_none.set()
+    worker_resume_on_jeda.set()
+    _RL['cooldown_until'] = 0.0
+    _RL['consec_429'] = 0
+    if site_url:
+        _RL['fasih_url'] = site_url
+    global_hitapi_counter = 0
+
+def __find_site_tab(ctx, url):
+    """Cari tab yang origin-nya sama dengan `url` (Fasih/Kipapp) di context browser."""
+    host = urlparse(url).netloc
+    for pg in ctx.pages:
+        try:
+            if urlparse(pg.url).netloc == host:
+                return pg
+        except Exception:
+            continue
+    raise ValueError(f"Tab {host} tidak ditemukan di browser. Jangan tutup tab Fasih/Kipapp.")
+
+def __build_req(method, target_url, target_id, payload):
+    """Padanan logika default __run_api_request. Return (http_method, url, payload)."""
+    m = method.upper()
+    if m == 'POST':
+        if not payload:
+            payload = {"assignmentId": target_id,
+                        "statusApproval": 'false' if 'revoke' in target_url else 'true',
+                        "comment": "\"\""}
+        return 'POST', target_url, payload
+    if m == 'PUT':
+        if not payload:
+            payload = {"id": target_id, "jenis": "3", "kegiatan": "lorem ipsum"}
+        return 'PUT', target_url, payload
+    if m == 'GET':
+        if not payload:
+            payload = {"assignmentId": target_id}
+        return 'GET', target_url, payload
+    if m == 'GET2':
+        return 'GET', f"{target_url}/{target_id}", None
+    raise ValueError(f"Method {method} tidak didukung")
+
+def __request_refresh(instance=None):
+    """Minta parent re-auth, worker ini ikut menunggu (tetap responsif ke tombol stop)."""
     worker_resume_on_none.clear()
-    worker_resume_on_none.wait()
+    while not worker_resume_on_none.wait(1.0):
+        if instance:
+            __check_stop(instance)
 
 def __pace_before_request(instance):
     """Dipanggil SEBELUM tiap hit API. Tunggu refresh/jeda/cooldown, hitung hit,
@@ -1211,26 +1299,45 @@ def __pace_before_request(instance):
 
 
 def __api_call_safe(instance, logger, ctx, prefix_log='', **kw):
-    """Pembungkus semua __run_api_request:
+    """Pembungkus semua request worker (lewat fetch di tab situs):
     - pace sebelum hit
     - transient (429/5xx/timeout): retry backoff+jitter; 429 -> cooldown global
     - 429 beruntun >= CONSECUTIVE_429_LIMIT -> ServerUnhealthy (stop semua)
-    - None / challenge F5 / 401/403/405: minta refresh page, lalu raise ValueError
+    - bot/401/403/405/non-JSON: minta re-auth ke parent, lalu ULANGI request yg sama (maks BOT_RETRIES)
     - success=false: retry SUCCESS_FALSE_RETRIES x, habis -> ValueError(message)"""
+    http, url, body = __build_req(kw['method'], kw['target_url'], kw.get('target_id'), kw.get('payload'))
+    headers = kw.get('headers')
+    is_get = kw['method'].upper() in ('GET', 'GET2')
+    filename = kw.get('filename', 'data_survey.json')
+
     net_attempt = 0
     sf_attempt = 0
+    bot_attempt = 0
     while True:
         __check_stop(instance)
         __pace_before_request(instance)
+        fpage = __find_site_tab(ctx, url)
         try:
-            resp = __run_api_request(logger, ctx, prefix_log=prefix_log, **kw)
+            resp = __browser_request(logger, fpage, http, url, headers, body, prefix_log)
+        except BotDetected as e:
+            bot_attempt += 1
+            if bot_attempt > BOT_RETRIES:
+                raise ValueError(f"Session ditolak server: {str(e)[:150]}")
+            logger.log_message(f"{prefix_log}- Bot terdeteksi, minta re-auth ({bot_attempt}/{BOT_RETRIES})...", "red_tag")
+            __request_refresh(instance)
+            continue
+        except ServerUnhealthy:
+            raise
         except Exception as e:
             msg = str(e).split("Stacktrace:")[0]
             low = msg.lower()
             if __is_bot_text(msg) or any(m in low for m in REAUTH_MARKERS):
-                __request_refresh()
-                raise ValueError(f"Session ditolak server: {msg[:150]}")
-            if not any(m in low for m in TRANSIENT_MARKERS):
+                bot_attempt += 1
+                if bot_attempt > BOT_RETRIES:
+                    raise ValueError(f"Session ditolak server: {msg[:150]}")
+                __request_refresh(instance)
+                continue
+            if not (any(m in low for m in TRANSIENT_MARKERS) or any(m in low for m in _EXTRA_TRANSIENT)):
                 raise
             net_attempt += 1
             is429 = '429' in low
@@ -1253,13 +1360,6 @@ def __api_call_safe(instance, logger, ctx, prefix_log='', **kw):
             __sleep(instance, wait)
             continue
 
-        if __is_bot_text(resp):
-            __request_refresh()
-            raise ValueError("Respons berupa halaman challenge F5 (bukan JSON)")
-        if resp is None:
-            __request_refresh()  # parent refresh page utama
-            raise ValueError("API tidak mengembalikan data (Response is None)")
-
         with rl_lock:
             _RL['consec_429'] = 0
         if isinstance(resp, dict) and resp.get('success') in [False, "false"]:
@@ -1272,7 +1372,12 @@ def __api_call_safe(instance, logger, ctx, prefix_log='', **kw):
             logger.log_message(f"{prefix_log}- success=false ({err}), retry {sf_attempt}/{SUCCESS_FALSE_RETRIES - 1} dalam {wait:.0f}s", "red_tag")
             __sleep(instance, wait)
             continue
+
+        if is_get:  # perilaku lama: hasil GET disimpan ke file (dibaca func())
+            with open(filename, "w", encoding="utf-8") as f:
+                json.dump(resp, f, indent=4, ensure_ascii=False)
         return resp
+
 
 
 # Function penunjang process per row
@@ -1429,8 +1534,11 @@ def __row_mainfunc(i, instance, lendf, dflist, idlog, filename, func, api_header
 
 
 # row parent dari row_mainfunc
-def __row_parent_worker(instance, futures, page):
-    '''Loop monitoring worker: submit sudah jalan, tunggu selesai/refresh/stop'''
+def __row_parent_worker(instance, futures, page, api_headers=None,
+                        reauth_url="https://fasih-sm.bps.go.id/app/"):
+    '''Loop monitoring worker. `page` = tab situs (Fasih/Kipapp), BUKAN tab UI.
+    Saat worker minta re-auth: user selesaikan challenge/login di tab itu lalu klik refresh table;
+    header baru ditangkap dan dimasukkan in-place ke api_headers.'''
     from concurrent.futures import wait, FIRST_COMPLETED
     global global_hitapi_counter
     curr_retry = 0
@@ -1439,7 +1547,7 @@ def __row_parent_worker(instance, futures, page):
             instance.log_message("Server tidak sehat / kena block (429 beruntun). Menghentikan worker...", "red_tag")
             for f in futures:
                 f.cancel()
-            worker_resume_on_none.set()   # lepas worker yang sedang menunggu
+            worker_resume_on_none.set()
             worker_resume_on_jeda.set()
             break
 
@@ -1449,26 +1557,28 @@ def __row_parent_worker(instance, futures, page):
             instance.log_message("Menghentikan seluruh antrean worker...", "red_tag")
             for f in futures:
                 f.cancel()
+            worker_resume_on_none.set()  # lepas worker yang menunggu
+            worker_resume_on_jeda.set()
             break
 
         if not worker_resume_on_none.is_set():
-            instance.log_message("Worker mendeteksi API None. Merefresh page utama...", "red_tag")
+            curr_retry += 1
+            instance.log_message(f"Worker kena bot/None ({curr_retry}/{MAX_RETRY}). Buka TAB situs (Fasih/Kipapp), "
+                                f"selesaikan challenge/login bila ada, lalu klik refresh table.", "red_tag")
             try:
+                try:
+                    page.bring_to_front()
+                except Exception:
+                    pass
+                _, _, _, new_h = __get_headers(page, target_url=reauth_url, reload=False)
+                if isinstance(api_headers, dict):
+                    api_headers.clear()
+                    api_headers.update(new_h)
+                instance.log_message("Re-auth OK. Melanjutkan worker...", "green_tag")
                 time.sleep(random.uniform(*REFRESH_PAUSE))
-                page.go_back(timeout=10000)
-                time.sleep(5)
-                page.reload()
-                time.sleep(1)
-                page.get_by_role("link", name="Lanjutkan dengan SSO", exact=True).click()
-                time.sleep(5)
-                page.goto(instance.getassets('index.html'))
-                page.evaluate("document.body.setAttribute('data-status', 'running')")
-                time.sleep(2)
-                curr_retry += 1
             except Exception as e:
-                instance.log_message(f"Gagal refresh page utama: {e}", "red_tag")
+                instance.log_message(f"Re-auth gagal/timeout: {str(e).split('Call log:')[0][:100]}", "red_tag")
             finally:
-                instance.log_message("Refresh selesai. Melanjutkan worker...")
                 worker_resume_on_none.set()
 
         time.sleep(random.uniform(0.5, 0.9))
@@ -1482,17 +1592,9 @@ def __row_parent_worker(instance, futures, page):
 # ============================================================================
 # Function approv (and get data)
 def __mainfunc(instance, filename, cekapprov, target_rows, is_single, func=None, sep=',', idlog='codeIdentity'):
-    '''Get data dari Fasih dengan membuka linknya dari dataframe df, kemudian export ke csv. Kemudian akan approv juga jika tercentang sekalian approv'''
-    global global_hitapi_counter
+    '''Get data dari Fasih ... (docstring lama). Tab Fasih = tab asli, UI index.html = tab baru.'''
     instance.isdone = 0
-
-    # reset state anti-bot untuk run baru
-    worker_abort.clear()
-    worker_resume_on_none.set()
-    worker_resume_on_jeda.set()
-    _RL['cooldown_until'] = 0.0
-    _RL['consec_429'] = 0
-    global_hitapi_counter = 0
+    __reset_worker_state()
 
     # 1. Baca csv dulu
     kolwjb = {idlog, 'id'}
@@ -1503,6 +1605,7 @@ def __mainfunc(instance, filename, cekapprov, target_rows, is_single, func=None,
     if dflist is None:
         return
 
+    p_instance = page = ui_page = None
     try:
         # 2. Baru connect playwright
         p_instance, ctx, page = __get_playwright_page()
@@ -1511,23 +1614,19 @@ def __mainfunc(instance, filename, cekapprov, target_rows, is_single, func=None,
         captured_req, api_url, api_payload, api_headers = __get_headers(page, target_url=target_url, reload=False)
         time.sleep(1)
 
-        if page:
-            page.goto(instance.getassets('index.html'))
-            page.evaluate("document.body.setAttribute('data-status', 'running')")
+        # Tab Fasih tetap di Fasih. UI di tab baru.
+        _RL['fasih_url'] = page.url
+        try:
+            ui_page = ctx.new_page()
+            ui_page.goto(instance.getassets('index.html'))
+            ui_page.evaluate("document.body.setAttribute('data-status', 'running')")
+        except Exception as e:
+            ui_page = None
+            instance.log_message(f"# Tab UI gagal dibuka ({str(e)[:80]}), lanjut tanpa UI", "red_tag")
 
         if cekapprov == True: msgapprov = ' and approving'
         elif cekapprov == "Reject": msgapprov = ' and rejecting'
         else: msgapprov = ""
-
-        history_length = page.evaluate("window.history.length")
-        if history_length > 1:
-            try:
-                page.go_back(timeout=5000)
-            except Exception:
-                pass
-
-        page.goto(instance.getassets('index.html'))
-        page.evaluate("document.body.setAttribute('data-status', 'running')")
 
         if is_single and target_rows:
             start_idx = target_rows[0]
@@ -1559,7 +1658,7 @@ def __mainfunc(instance, filename, cekapprov, target_rows, is_single, func=None,
                     instance.log_message(f"Gagal memasukkan index-{i} ke Thread Pool: {e_submit}", "red_tag")
             instance.log_message(f"# {len(futures)} work mengantre ({MAX_WORKERS} tab)...")
 
-            __row_parent_worker(instance, futures, page)
+            __row_parent_worker(instance, futures, page, api_headers, reauth_url=target_url)
             total_gagal = 0
             for i in row_indices:
                 status = dflist[i].get('status_work')
@@ -1577,7 +1676,8 @@ def __mainfunc(instance, filename, cekapprov, target_rows, is_single, func=None,
         instance.log_message(f"# Terjadi error on line: {str(exc_tb.tb_lineno)} ({str(e).split('Stacktrace:')[0]})", 'red_tag')
         instance.log_message(f"Error di thread data __mainfunc: {e}", tag="red_tag")
     finally:
-        __cleanup_worker(instance, page, p_instance, remove_tmpfile=True)
+        if p_instance is not None:
+            __cleanup_worker(instance, ui_page or page, p_instance, remove_tmpfile=True)
 
 
 # =====================================================================

@@ -2,7 +2,7 @@
 # plugins/kiap.py  -- KIAP / Kipapp
 # Taruh file ini di folder plugins/ (di samping exe). Fungsi publik (tanpa awalan _) otomatis muncul di dropdown.
 # =====================================================================
-PLUGIN_VERSION = 'v1.0.0'
+PLUGIN_VERSION = 'v1.0.1'
 
 import sys
 import time
@@ -17,6 +17,7 @@ from core import (
     __read_csv_dflist,
     __row_mainfunc,
     __row_parent_worker,
+    __reset_worker_state,
     __run_api_request,
     CHROME_PORT,
     MAX_WORKERS,
@@ -25,6 +26,7 @@ from core import (
 def kiap_getrkid(instance,var):
     '''Get rkid dari Kipapp. Buka dulu page Rencana Kinerja yg ingin diambil rkid nya, masukkan url nya di Input Variabel Extra, abistu run ini'''
     instance.isdone=0
+    p_instance = page = None
     try:
         # get var
         if var == 1 or 'kipapp.bps.go.id' not in str(var):
@@ -92,7 +94,8 @@ def kiap_getrkid(instance,var):
         exc_type, exc_obj, exc_tb = sys.exc_info()
         instance.log_message(f"# Terjadi error getrkid on: {str(exc_tb.tb_lineno)} ({str(e).split('Stacktrace:')[0]})", 'red_tag')
     finally:
-        __cleanup_worker(instance, page, p_instance, remove_tmpfile=True)
+        if p_instance is not None:
+            __cleanup_worker(instance, page, p_instance, remove_tmpfile=True)
 
 def kiap_addkeg(instance, var):
     '''Add pelaksanaan kinerja di Kipapp dari excel yg diberikan (data.csv diganti TemplateKiap.xslx kalo gada perubahan). Masukkan niplama di Input Variabel. Isian rkid dan skpid sementara diperoleh dari fungsi kiap_getrkid. Kolom harus ada: id*(isi aja no urut), skpid*, rkid*, kegiatan*, tanggal*(yyy-mm-dd), tanggalselesai(yyy-mm-dd), progres*(0-100), jammulai, jamselesai, capaian*, datadukung*(url), iscapaianskp*(0/1). Yg gada * boleh kosongin aja.'''
@@ -109,6 +112,7 @@ def kiap_addkeg(instance, var):
     if dflist is None:
         return
 
+    p_instance = page = ui_page = None
     idlog = 'kegiatan'
     try:
         row_indices = range(0, lendf)
@@ -124,8 +128,16 @@ def kiap_addkeg(instance, var):
             page, f'https://kipapp.bps.go.id/api/v1/dashboard/rkpegawai?niplama={var}')
         time.sleep(1)
 
-        page.goto(instance.getassets('index.html'))
-        page.evaluate("document.body.setAttribute('data-status', 'running')")
+        # reset state worker + catat URL situs (tab Kipapp tetap di Kipapp, tidak pindah ke index.html)
+        __reset_worker_state(page.url)
+        # UI index.html di tab baru
+        try:
+            ui_page = ctx.new_page()
+            ui_page.goto(instance.getassets('index.html'))
+            ui_page.evaluate("document.body.setAttribute('data-status', 'running')")
+        except Exception as e_ui:
+            ui_page = None
+            instance.log_message(f"# Tab UI gagal dibuka ({str(e_ui)[:80]}), lanjut tanpa UI", "red_tag")
 
         with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
             futures = []
@@ -152,7 +164,7 @@ def kiap_addkeg(instance, var):
                     instance.log_message(f"Gagal memasukkan index-{i} ke Thread Pool: {e_submit}", "red_tag")
             instance.log_message(f"# {len(futures)} work mengantre ({MAX_WORKERS} tab)...")
 
-            __row_parent_worker(instance, futures, page)
+            __row_parent_worker(instance, futures, page, api_headers, reauth_url='https://kipapp.bps.go.id/api/')
 
         instance.log_message(f"# DONEEE file {filename} updated ---------------------------------")
     except Exception as e:
@@ -160,4 +172,5 @@ def kiap_addkeg(instance, var):
         instance.log_message(f"# Terjadi error on line: {str(exc_tb.tb_lineno)} ({str(e).split('Stacktrace:')[0]})", 'red_tag')
         instance.log_message(f"Error di thread data kiap: {e}", tag="red_tag")
     finally:
-        __cleanup_worker(instance, page, p_instance, remove_tmpfile=False)
+        if p_instance is not None:
+            __cleanup_worker(instance, ui_page or page, p_instance, remove_tmpfile=False)
