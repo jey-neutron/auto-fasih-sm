@@ -1,8 +1,8 @@
 {
   "core": {
-    "version": "v3.1.0",
+    "version": "v3.1.1",
     "url": "https://raw.githubusercontent.com/jey-neutron/auto-fasih-sm/masterv3/core/core.py",
-    "sha256": "8a1ff927778e7387794a389ff991e4d00adc1bd2dc550e4618ee0d5e472b0edb"
+    "sha256": "7df6b7b053a41afd260b1b4f51b5de9c572d55533e3b4c9556e1b0edeeef8730"
   },
   "plugins": {
     "Gapi.py": {

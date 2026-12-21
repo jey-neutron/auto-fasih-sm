@@ -14,12 +14,12 @@ USER_BROWSER_PATH = r"C:\chrome-win\chrome.exe"
 # =====================================================================
 # KONFIGURASI SISTEM
 # =====================================================================
-CORE_VERSION = 'v3.1.0'
+CORE_VERSION = 'v3.1.1'
 APP_VERSION = CORE_VERSION         # alias, dipakai ver() & judul window
 
 # --- Request & worker ---
 TIMEOUT_REQUEST = 60000            # ms
-ROW_REQUEST = 50                   # jml row per request getlistdata
+ROW_REQUEST = 100                   # jml row per request getlistdata
 MAX_WORKERS = 3                    # jml tab/worker
 MAX_RETRY = 30                     # jml refresh/error berturut sebelum worker stop
 SERVER_ROW_CAP = 1000              # batas server: 1 query max 1000 baris
@@ -27,9 +27,10 @@ MAX_REGION_LEVEL = 4               # 1 prov, 2 kab, 3 kec, 4 desa
 
 # --- Jeda getlistdata (detik; tuple = (min, max) acak) ---
 PAGE_BATCH_SIZE = 5                # tiap N halaman -> jeda panjang
-PAGE_DELAY = (1.5, 5.0)            # jeda antar halaman
-BATCH_PAUSE = (8.0, 15.0)          # jeda panjang tiap PAGE_BATCH_SIZE halaman
-REGION_PAUSE = (10.0, 20.0)        # jeda saat pindah wilayah (kec/desa)
+PAGE_DELAY = (3.0, 8.0)           # jeda antar halaman
+BATCH_PAUSE = (20.0, 40.0)          # jeda panjang tiap PAGE_BATCH_SIZE halaman
+REGION_PAUSE = (15.0, 30.0)        # jeda saat pindah wilayah (kec/desa)
+PAGE_BATCH_SIZE = 5
 REGION_PAUSE_PER_PAGE = 1.0        # tambahan jeda per halaman yg baru diambil
 REGION_PAUSE_EXTRA_MAX = 15.0      # batas atas tambahan jeda di atas
 REGION_LIST_PAUSE = (1.0, 2.5)     # jeda sebelum GET daftar wilayah
@@ -53,6 +54,8 @@ REQUEST_RETRY_BASE_SEC = 5
 RETRY_MAX_BACKOFF = 60
 CONSECUTIVE_429_LIMIT = 5          # 429 beruntun segini -> stop (kemungkinan WAF block)
 COOLDOWN_BUFFER = 10               # tambahan detik di atas cooldown global 429
+MAX_REAUTH = 3                 # maks re-auth per run sebelum berhenti (progress tersimpan)
+REAUTH_PAUSE = (20.0, 40.0)    # jeda setelah re-auth sukses
 
 # --- Deteksi error (cocokkan teks respons/exception, huruf kecil) ---
 BOT_MARKERS = ("bot detected", "bot_detected", "f5_cspm", "challenges.f5.com", "f5challenge")
@@ -107,7 +110,8 @@ import time
 import pandas as pd
 from concurrent.futures import ThreadPoolExecutor
 from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
-from urllib.parse import unquote, urlparse, parse_qs
+from urllib.parse import unquote, urlparse, parse_qs, urlencode
+from datetime import datetime
 
 # =====================================================================
 # FUNC INTRODUCTION
@@ -191,16 +195,22 @@ def render(instance,var):
 
 
 # =====================================================================
-# FUNC GET LIST DATA
+# FUNC GET LIST DATA  (v2: checkpoint/resume, re-auth, fetch via tab browser)
 # =====================================================================
+
 class BotDetected(Exception):
     """Session ditolak (F5 bot challenge / 401 / 403 / 405). Perlu login ulang."""
- 
- 
+
+
 class ServerUnhealthy(Exception):
     """429 beruntun berkali-kali: kemungkinan WAF block / maintenance."""
- 
- 
+
+
+_EXTRA_TRANSIENT = ('timeout', 'http 429', 'http 5', 'http 0', 'fetch error')
+_FETCH_DROP_PREFIX = ('sec-', 'user-agent', 'referer', 'origin', 'accept-encoding',
+                    'connection', 'cookie', 'content-length', 'host')
+
+
 def __sleep(instance, seconds):
     """Sleep per 1 detik supaya tombol stop tetap responsif."""
     end = time.monotonic() + seconds
@@ -210,23 +220,23 @@ def __sleep(instance, seconds):
         if left <= 0:
             return
         time.sleep(min(1.0, left))
- 
- 
+
+
 def __sleep_jitter(instance, rng, reason='', extra=0.0, log=True):
     """Tidur acak dalam rentang rng (+ extra). log=False untuk jeda pendek."""
     t = random.uniform(*rng) + extra
     if log:
         instance.log_message(f"  ~ jeda {t:.1f}s ({reason})")
     __sleep(instance, t)
- 
- 
+
+
 def __wait_global_cooldown(instance):
     left = _RL['cooldown_until'] - time.monotonic()
     if left > 0:
         instance.log_message(f"  ~ cooldown 429 aktif, tunggu {left:.0f}s")
         __sleep(instance, left)
- 
- 
+
+
 def __is_bot_text(x):
     if not isinstance(x, str):
         return False
@@ -235,12 +245,239 @@ def __is_bot_text(x):
         return False
     t = x.lower()
     return any(m in t for m in BOT_MARKERS)
- 
- 
+
+
 # ============================================================================
-# HELPER BARU (semua private, diletakkan di atas __get_list_data)
+# REQUEST VIA TAB BROWSER (JS F5 ikut jalan, cookie tetap segar)
 # ============================================================================
- 
+
+class BotDetected(Exception):
+    """Session ditolak (F5 bot challenge / 401 / 403 / 405). Perlu login ulang."""
+
+
+class ServerUnhealthy(Exception):
+    """429 beruntun berkali-kali: kemungkinan WAF block / maintenance."""
+
+
+_EXTRA_TRANSIENT = ('timeout', 'http 429', 'http 5', 'http 0', 'fetch error')
+_FETCH_DROP_PREFIX = ('sec-', 'user-agent', 'referer', 'origin', 'accept-encoding',
+                      'connection', 'cookie', 'content-length', 'host')
+
+
+def __sleep(instance, seconds):
+    """Sleep per 1 detik supaya tombol stop tetap responsif."""
+    end = time.monotonic() + seconds
+    while True:
+        __check_stop(instance)
+        left = end - time.monotonic()
+        if left <= 0:
+            return
+        time.sleep(min(1.0, left))
+
+
+def __sleep_jitter(instance, rng, reason='', extra=0.0, log=True):
+    """Tidur acak dalam rentang rng (+ extra). log=False untuk jeda pendek."""
+    t = random.uniform(*rng) + extra
+    if log:
+        instance.log_message(f"  ~ jeda {t:.1f}s ({reason})")
+    __sleep(instance, t)
+
+
+def __wait_global_cooldown(instance):
+    left = _RL['cooldown_until'] - time.monotonic()
+    if left > 0:
+        instance.log_message(f"  ~ cooldown 429 aktif, tunggu {left:.0f}s")
+        __sleep(instance, left)
+
+
+def __is_bot_text(x):
+    if not isinstance(x, str):
+        return False
+    low = x.lstrip()[:1]
+    if low in ('{', '['):
+        return False
+    t = x.lower()
+    return any(m in t for m in BOT_MARKERS)
+
+
+# ============================================================================
+# REQUEST VIA TAB BROWSER (JS F5 ikut jalan, cookie tetap segar)
+# ============================================================================
+
+def __browser_request(instance, fpage, method, url, headers, payload=None, prefix_log=''):
+    """fetch() dari dalam tab Fasih. Return JSON (dict/list).
+    Raise BotDetected (401/403/405/halaman challenge), RuntimeError('HTTP ...') utk transient, ValueError utk lainnya."""
+    method = method.upper()
+    hdr = {k: v for k, v in (headers or {}).items() if not k.lower().startswith(_FETCH_DROP_PREFIX)}
+
+    # csrf paling baru dari cookie
+    for c in fpage.context.cookies():
+        if c['name'] == 'XSRF-TOKEN':
+            for k in [k for k in hdr if k.lower() == 'x-xsrf-token']:
+                hdr.pop(k)
+            hdr['x-xsrf-token'] = unquote(c['value'])
+            break
+
+    hdr.setdefault('accept', 'application/json')
+    hdr.setdefault('x-requested-with', 'XMLHttpRequest')
+    body = None
+    if method == 'GET':
+        if payload:
+            url = f"{url}?{urlencode(payload)}"
+    else:
+        body = json.dumps(payload)
+        if not any(k.lower() == 'content-type' for k in hdr):
+            hdr['content-type'] = 'application/json'
+
+    # tab harus ada di origin yang sama dgn API
+    try:
+        if urlparse(fpage.url).netloc != urlparse(url).netloc and _RL.get('fasih_url'):
+            fpage.goto(_RL['fasih_url'], wait_until='load')
+    except Exception:
+        pass
+
+    t0 = time.monotonic()
+    js = """async ({method, url, headers, body, timeout}) => {
+        const ac = new AbortController();
+        const t = setTimeout(() => ac.abort(), timeout);
+        try {
+            const r = await fetch(url, {method, headers, body, credentials: 'include', signal: ac.signal});
+            return {status: r.status, text: await r.text()};
+        } catch (e) {
+            return {status: 0, text: 'fetch error: ' + String(e)};
+        } finally { clearTimeout(t); }
+    }"""
+    try:
+        res = fpage.evaluate(js, {'method': method, 'url': url, 'headers': hdr, 'body': body,
+                                  'timeout': int(TIMEOUT_REQUEST)})
+    except Exception as e:  # mis. halaman reload oleh F5 saat evaluate
+        try:
+            fpage.wait_for_load_state('load', timeout=15000)
+        except Exception:
+            pass
+        instance.log_message(f"{prefix_log}- evaluate gagal setelah {time.monotonic() - t0:.1f}s: {str(e)[:80]}", "red_tag")
+        raise RuntimeError(f"timeout/navigasi tab: {str(e).split('Call log:')[0][:100]}")
+
+    status, text = res.get('status', 0), res.get('text', '')
+    instance.log_message(f"{prefix_log}- {method} {status} {time.monotonic() - t0:.1f}s"
+                         + ("" if 200 <= status < 300 else f" | {text[:80]!r}"))
+    if status in (401, 403, 405) or __is_bot_text(text):
+        raise BotDetected(f"HTTP {status}: {text[:100]!r}")
+    if status == 429:
+        raise RuntimeError("HTTP 429")
+    if status == 0 or status >= 500:
+        raise RuntimeError(f"HTTP {status} {text[:80]}")
+    if not (200 <= status < 300):
+        raise ValueError(f"HTTP {status}: {text[:150]}")
+    if not text.strip():
+        raise RuntimeError("HTTP 0 body kosong")
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        # 200 tapi bukan JSON = halaman challenge F5 / login (sama seperti rlak.py: ReauthRequired)
+        raise BotDetected(f"HTTP {status} non-JSON: {text[:100]!r}")
+
+
+def __reauth(instance, fpage, reason, prefix_log=''):
+    """Pause, minta user refresh table di tab Fasih, ambil header baru, update semua dict header in-place."""
+    _RL['reauth'] = _RL.get('reauth', 0) + 1
+    n = _RL['reauth']
+    if n > MAX_REAUTH:
+        raise BotDetected(f"Re-auth melebihi {MAX_REAUTH}x: {reason[:100]}")
+    instance.log_message(f"{prefix_log}! Bot terdeteksi ({reason[:80]}). Re-auth {n}/{MAX_REAUTH}: "
+                         f"buka TAB FASIH (tab baru), selesaikan challenge bila ada, lalu klik refresh table.", "red_tag")
+    try:
+        fpage.bring_to_front()
+    except Exception:
+        pass
+    try:
+        _, _, _, new_h = __get_headers(fpage, target_url=_RL['target_url'], reload=False)
+    except Exception as e:
+        raise BotDetected(f"Re-auth gagal/timeout: {str(e).split('Call log:')[0][:100]}") from e
+    for d, fn in _RL.get('hdr_targets', []):
+        d.clear()
+        d.update(fn(new_h))
+    _RL['consec_429'] = 0
+    _RL['cooldown_until'] = 0.0
+    instance.log_message(f"{prefix_log}- Re-auth OK, header diperbarui.", "green_tag")
+    __sleep_jitter(instance, REAUTH_PAUSE, 'setelah re-auth')
+
+
+# ============================================================================
+# CHECKPOINT
+# ============================================================================
+
+def __ckpt_paths(namadf):
+    return namadf + '.part.jsonl', namadf + '.done.json'
+
+
+def __ckpt_clear(namadf):
+    for p in __ckpt_paths(namadf):
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+
+
+def __ckpt_load(instance, namadf, sig):
+    """Return (rows, done_set). Checkpoint dipakai hanya bila signature (var+filter) sama."""
+    part, done = __ckpt_paths(namadf)
+    if os.path.exists(part) and os.path.exists(done):
+        try:
+            with open(done, encoding='utf-8') as f:
+                meta = json.load(f)
+            if meta.get('sig') == sig:
+                rows = []
+                with open(part, encoding='utf-8') as f:
+                    for line in f:
+                        line = line.strip()
+                        if line:
+                            try:
+                                rows.append(json.loads(line))
+                            except json.JSONDecodeError:
+                                pass  # baris terakhir bisa terpotong
+                instance.log_message(f"# RESUME: {len(meta.get('done', []))} wilayah selesai, "
+                                     f"{len(rows)} baris dimuat dari checkpoint", "green_tag")
+                return rows, set(meta.get('done', []))
+        except Exception:
+            pass
+    __ckpt_clear(namadf)
+    return [], set()
+
+
+def __ckpt_flush(ck):
+    part, done = __ckpt_paths(ck['namadf'])
+    tmp = done + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump({'sig': ck['sig'], 'done': sorted(ck['done'])}, f, ensure_ascii=False)
+    os.replace(tmp, done)
+
+
+def __ckpt_leaf(ck, rows, key):
+    """Simpan baris wilayah selesai dulu, baru tandai selesai."""
+    if not ck:
+        return
+    part, _ = __ckpt_paths(ck['namadf'])
+    if rows:
+        with open(part, 'a', encoding='utf-8') as f:
+            for r in rows:
+                f.write(json.dumps(r, ensure_ascii=False) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+    ck['done'].add(key)
+    __ckpt_flush(ck)
+
+
+def __ckpt_mark(ck, key):
+    if ck:
+        ck['done'].add(key)
+        __ckpt_flush(ck)
+
+
+# ============================================================================
+# HELPER
+# ============================================================================
+
 def __parse_var(var):
     """Format: 'getall' | 'getall:51,5103' | 'getall@<groupId>' | 'getall@<groupId>:51,5103'
     Return (getall, group_id, codes)."""
@@ -253,8 +490,8 @@ def __parse_var(var):
     group_id = rest[1:].strip() if rest.startswith('@') else ''
     codes = [c.strip() for c in codes_part.split(',') if c.strip()]
     return True, group_id, codes
- 
- 
+
+
 def __find_group_id(obj):
     """Cari key 'groupId' (rekursif) di payload hasil capture."""
     if isinstance(obj, dict):
@@ -271,12 +508,12 @@ def __find_group_id(obj):
             if r:
                 return r
     return ""
- 
- 
+
+
 def __watch_group_id(page):
     """Pasang listener: tangkap groupId dari request region/levelN yang dipicu user di UI."""
     box = {'id': ''}
- 
+
     def _on_request(req):
         try:
             if '/region/level' in req.url:
@@ -285,19 +522,19 @@ def __watch_group_id(page):
                     box['id'] = q['groupId'][0]
         except Exception:
             pass
- 
+
     page.on('request', _on_request)
     return box, _on_request
- 
- 
+
+
 def __region_headers(api_headers):
     """Header capture dipakai ulang untuk GET region, tapi buang header khusus body POST."""
     if not isinstance(api_headers, dict) or not api_headers:
-        return ""
+        return {}
     skip = {'content-length', 'content-type', 'host'}
     return {k: v for k, v in api_headers.items() if k.lower() not in skip}
- 
- 
+
+
 def __pick_region(regions, code):
     """Pilih wilayah dari list berdasarkan fullCode, code, atau potongan nama."""
     kode = (code or '').strip()
@@ -313,8 +550,8 @@ def __pick_region(regions, code):
         if kode.lower() in (r.get('name') or '').lower():
             return r
     return None
- 
- 
+
+
 def __dedup_rows(rows):
     """Buang duplikat berdasarkan 'id'. Return (rows_unik, jumlah_duplikat)."""
     seen, out = set(), []
@@ -326,52 +563,70 @@ def __dedup_rows(rows):
             seen.add(rid)
         out.append(r)
     return out, len(rows) - len(out)
- 
- 
-def __list_region_children(instance, ctx, api_url, group_id, level, parent_fullcode, headers, prefix_log=''):
-    """GET daftar wilayah pada `level`.
+
+
+def __list_region_children(instance, fpage, api_url, group_id, level, parent_fullcode, headers, prefix_log=''):
+    """GET daftar wilayah pada `level` (lewat tab Fasih).
     level1: groupId | level2: +level1FullCode | level3: +level2FullCode | level4: +level3FullCode"""
     u = urlparse(api_url)
     url = f"{u.scheme}://{u.netloc}/app/api/region/api/v1/region/level{level}"
     params = {"groupId": group_id}
     if level > 1:
         params[f"level{level - 1}FullCode"] = parent_fullcode
-    __sleep_jitter(instance, REGION_LIST_PAUSE, 'sebelum GET wilayah', log=False)
-    __wait_global_cooldown(instance)
-    # filename=os.devnull: __run_api_request menyimpan hasil GET ke file, ini dibuang agar tidak menimpa file lain
-    resp = __run_api_request(instance, ctx, "get", url, target_id=None, payload=params,
-                             headers=headers, filename=os.devnull,
-                             msg=f"GET region level{level}", prefix_log=prefix_log)
-    if resp is None:
-        raise ValueError(f"Gagal ambil daftar wilayah level{level} (parent {parent_fullcode or '-'})")
+
+    attempt = 0
+    while True:
+        __check_stop(instance)
+        __sleep_jitter(instance, REGION_LIST_PAUSE, 'sebelum GET wilayah', log=False)
+        __wait_global_cooldown(instance)
+        try:
+            resp = __browser_request(instance, fpage, "get", url, headers, params, prefix_log)
+            break
+        except BotDetected as e:
+            __reauth(instance, fpage, str(e), prefix_log)
+        except Exception as e:
+            attempt += 1
+            if '429' in str(e):
+                _RL['cooldown_until'] = max(_RL['cooldown_until'],
+                                            time.monotonic() + REQUEST_RETRY_BASE_SEC * attempt + COOLDOWN_BUFFER)
+            if attempt >= REQUEST_RETRIES:
+                raise ValueError(f"Gagal ambil daftar wilayah level{level} (parent {parent_fullcode or '-'}): {str(e)[:100]}")
+            wait = min(REQUEST_RETRY_BASE_SEC * (2 ** (attempt - 1)), RETRY_MAX_BACKOFF)
+            instance.log_message(f"{prefix_log}- GET region gagal ({str(e)[:60]}), retry {attempt}/{REQUEST_RETRIES - 1} dalam {wait:.0f}s", "red_tag")
+            __sleep(instance, wait)
     data = resp.get('data') if isinstance(resp, dict) else None
     return data if isinstance(data, list) else []
- 
- 
-def __post_page(instance, ctx, api_url, payload, headers, start, prefix_log=''):
-    """Satu request datatable pada offset `start`.
-    - Error jaringan/transient (429/5xx/timeout): retry REQUEST_RETRIES x dgn backoff + jitter.
-    - 429: pasang cooldown global; 429 beruntun >= CONSECUTIVE_429_LIMIT -> ServerUnhealthy.
-    - Bot challenge / 401 / 403 / 405: langsung BotDetected (tidak di-retry).
+
+
+def __post_page(instance, fpage, api_url, payload, headers, start, prefix_log=''):
+    """Satu request datatable pada offset `start` (lewat tab Fasih).
+    - Transient (429/5xx/timeout): retry REQUEST_RETRIES x dgn backoff + jitter.
+    - 429: cooldown global; beruntun >= CONSECUTIVE_429_LIMIT -> ServerUnhealthy.
+    - Bot/401/403/405: re-auth (pause, user refresh table, header baru), lalu ulang. Habis jatah -> BotDetected.
     - success=false: retry SUCCESS_FALSE_RETRIES x, habis -> ValueError(message)."""
     p = copy.deepcopy(payload)
     p['start'] = start
     p['length'] = ROW_REQUEST
- 
+
     sf_attempt = 0
     net_attempt = 0
     while True:
         __check_stop(instance)
         __wait_global_cooldown(instance)
         try:
-            resp = __run_api_request(instance, ctx, "post", api_url, target_id=None,
-                                     payload=p, headers=headers, prefix_log=prefix_log)
+            resp = __browser_request(instance, fpage, "post", api_url, headers, p, prefix_log)
+        except BotDetected as e:
+            __reauth(instance, fpage, str(e), prefix_log)
+            continue
+        except ServerUnhealthy:
+            raise
         except Exception as e:
             msg = str(e)
             low = msg.lower()
             if __is_bot_text(msg) or any(m in low for m in REAUTH_MARKERS):
-                raise BotDetected(f"Session ditolak server: {msg[:150]}")
-            if not any(m in low for m in TRANSIENT_MARKERS):
+                __reauth(instance, fpage, msg, prefix_log)
+                continue
+            if not (any(m in low for m in TRANSIENT_MARKERS) or any(m in low for m in _EXTRA_TRANSIENT)):
                 raise
             net_attempt += 1
             if '429' in low:
@@ -389,20 +644,11 @@ def __post_page(instance, ctx, api_url, payload, headers, start, prefix_log=''):
             instance.log_message(f"{prefix_log}- Request gagal ({msg[:80]}), retry {net_attempt}/{REQUEST_RETRIES - 1} dalam {wait:.0f}s", "red_tag")
             __sleep(instance, wait)
             continue
- 
-        if __is_bot_text(resp):
-            raise BotDetected("Respons berupa halaman challenge F5 (bukan JSON)")
-        if resp is None:
-            net_attempt += 1
-            if net_attempt >= REQUEST_RETRIES:
-                raise ValueError("API tidak mengembalikan data (Response is None)")
-            wait = min(REQUEST_RETRY_BASE_SEC * (2 ** (net_attempt - 1)), RETRY_MAX_BACKOFF)
-            instance.log_message(f"{prefix_log}- Response None, retry {net_attempt}/{REQUEST_RETRIES - 1} dalam {wait:.0f}s", "red_tag")
-            __sleep(instance, wait + random.uniform(0, wait * 0.3))
-            continue
- 
+
         _RL['consec_429'] = 0
-        if isinstance(resp, dict) and resp.get('success') in [False, "false"]:
+        if not isinstance(resp, dict):
+            raise ValueError("Respons bukan objek JSON")
+        if resp.get('success') in [False, "false"]:
             sf_attempt += 1
             err = str(resp.get('message') or resp.get('errorMessage') or '')[:150]
             if sf_attempt >= SUCCESS_FALSE_RETRIES:
@@ -413,24 +659,29 @@ def __post_page(instance, ctx, api_url, payload, headers, start, prefix_log=''):
             __sleep(instance, wait)
             continue
         return resp
- 
- 
-def __collect_pages(instance, ctx, api_url, payload, headers, first_resp, page, prefix_log=''):
-    """Ambil semua halaman (pencicilan) untuk SATU filter, memakai first_resp (start=0) yang sudah ada."""
+
+
+def __collect_pages(instance, fpage, api_url, payload, headers, first_resp, page, prefix_log=''):
+    """Ambil semua halaman untuk SATU filter, memakai first_resp (start=0).
+    `page` = tab UI (index.html); request dikirim lewat `fpage` (tab Fasih)."""
     rows = list(first_resp.get('searchData', []))
     total = first_resp.get('totalHit', 0)
     start_point = ROW_REQUEST
-    pages_done = 1  # first_resp dihitung sebagai halaman 1
+    pages_done = 1
     while start_point < total:
         __check_stop(instance)
-        page.goto(instance.getassets('index.html'))
-        page.evaluate("document.body.setAttribute('data-status', 'running')")
+        if page:
+            try:
+                page.goto(instance.getassets('index.html'))
+                page.evaluate("document.body.setAttribute('data-status', 'running')")
+            except Exception:
+                pass
         instance.log_message(f"{prefix_log}# Get data next batch, start from: {start_point + 1}...")
         if pages_done % PAGE_BATCH_SIZE == 0:
             __sleep_jitter(instance, BATCH_PAUSE, f'jeda panjang tiap {PAGE_BATCH_SIZE} halaman')
         else:
             __sleep_jitter(instance, PAGE_DELAY, 'antar halaman', log=False)
-        resp_next = __post_page(instance, ctx, api_url, payload, headers, start_point, prefix_log)
+        resp_next = __post_page(instance, fpage, api_url, payload, headers, start_point, prefix_log)
         batch = resp_next.get('searchData', [])
         if not batch:
             instance.log_message(f"{prefix_log}- Data (sudah) kosong, break")
@@ -440,22 +691,21 @@ def __collect_pages(instance, ctx, api_url, payload, headers, first_resp, page, 
         instance.log_message(f"{prefix_log}- Berhasil ambil {len(batch)} data. Total: {len(rows)}")
         start_point += ROW_REQUEST
     return rows
- 
- 
-def __resolve_start(instance, ctx, api_url, payload, headers, group_id, codes):
+
+
+def __resolve_start(instance, fpage, api_url, payload, headers, group_id, codes):
     """Tentukan titik awal rekursi.
     - codes diisi user  -> timpa filter wilayah di payload, turun sesuai kode.
-    - codes kosong      -> baca region{N}Id dari filter UI, cari fullCode-nya (karena level
-                           berikutnya butuh fullCode induk, bukan UUID).
+    - codes kosong      -> baca region{N}Id dari filter UI, cari fullCode-nya.
     Return (parent_fullcode, level_berikutnya_yang_akan_dipecah). payload dimodifikasi in-place."""
     ex = payload.setdefault('assignmentExtraParam', {})
     parent, done = "", 0
- 
+
     if codes:
         for l in range(1, MAX_REGION_LEVEL + 1):
             ex.pop(f'region{l}Id', None)
         for l, code in enumerate(codes[:MAX_REGION_LEVEL], 1):
-            children = __list_region_children(instance, ctx, api_url, group_id, l, parent, headers)
+            children = __list_region_children(instance, fpage, api_url, group_id, l, parent, headers)
             picked = __pick_region(children, code)
             if not picked:
                 raise ValueError(f"Wilayah '{code}' tidak ditemukan di level {l}")
@@ -463,29 +713,27 @@ def __resolve_start(instance, ctx, api_url, payload, headers, group_id, codes):
             parent, done = picked.get('fullCode') or '', l
             instance.log_message(f"# Filter wilayah L{l}: {parent} {picked.get('name')}")
         return parent, done + 1
- 
+
     for l in range(1, MAX_REGION_LEVEL + 1):
         rid = ex.get(f'region{l}Id')
         if not rid:
             break
-        children = __list_region_children(instance, ctx, api_url, group_id, l, parent, headers)
+        children = __list_region_children(instance, fpage, api_url, group_id, l, parent, headers)
         picked = next((c for c in children if c.get('id') == rid), None)
         if not picked:
             raise ValueError(f"region{l}Id di filter UI tidak cocok dengan daftar level{l}")
         parent, done = picked.get('fullCode') or '', l
     return parent, done + 1
- 
- 
+
+
 def __short_extra(payload):
     """Ringkas assignmentExtraParam untuk log (nilai UUID dipotong)."""
     ex = payload.get('assignmentExtraParam') or {}
     return {k: (str(v)[:8] + '..' if isinstance(v, str) and len(str(v)) > 12 else v) for k, v in ex.items()}
- 
- 
-def __diagnose_empty(instance, ctx, api_url, payload, headers):
-    """Dipanggil saat hasil 0 baris: probe tanpa filter wilayah, lalu tambah region1Id, region2Id, ... satu per satu
-    untuk melihat di level mana totalHit jatuh ke 0."""
-    ex_full = payload.get('assignmentExtraParam') or {}
+
+
+def __diagnose_empty(instance, fpage, api_url, payload, headers):
+    """Dipanggil saat hasil 0 baris: probe tanpa filter wilayah, lalu tambah region1Id, region2Id, ... satu per satu."""
     instance.log_message("# DIAG: extraParam terkirim: " + str(__short_extra(payload)), "red_tag")
     for upto in range(0, MAX_REGION_LEVEL + 1):
         p = copy.deepcopy(payload)
@@ -493,42 +741,51 @@ def __diagnose_empty(instance, ctx, api_url, payload, headers):
         for l in range(1, MAX_REGION_LEVEL + 1):
             if l > upto:
                 ex.pop(f'region{l}Id', None)
-            elif f'region{l}Id' not in ex_full and upto >= l:
-                pass
         try:
-            r = __post_page(instance, ctx, api_url, p, headers, 0, "    ")
+            r = __post_page(instance, fpage, api_url, p, headers, 0, "    ")
             instance.log_message(f"# DIAG: filter wilayah sampai L{upto}: totalHit={r.get('totalHit')}, searchData={len(r.get('searchData', []))}", "red_tag")
         except Exception as e:
             instance.log_message(f"# DIAG: filter sampai L{upto} error: {str(e)[:120]}", "red_tag")
         __sleep_jitter(instance, DIAG_PAUSE, 'diagnosa', log=False)
- 
- 
-def __fetch_by_region_tree(instance, ctx, api_url, payload, headers, group_id, level, parent_fullcode, page, label="ROOT"):
+
+
+def __region_key(payload):
+    ex = payload.get('assignmentExtraParam') or {}
+    k = "|".join(f"{n}={ex[n]}" for n in sorted(ex) if n.startswith('region') and n.endswith('Id'))
+    return k or 'ROOT'
+
+
+def __fetch_by_region_tree(instance, fpage, api_url, payload, headers, group_id, level, parent_fullcode, page, label="ROOT"):
     """Rekursif. `level` = level wilayah yang akan dipakai untuk memecah bila totalHit > batas.
-    1. Request start=0 -> baca totalHit.
-    2. <= batas  : ambil semua halaman, selesai.
-    3. >  batas  : bila sudah lewat level desa -> raise error; selain itu GET anak wilayah level ini,
-                   lalu rekursi per anak (set region{level}Id), gabungkan hasilnya.
+    Wilayah yang sudah ada di checkpoint dilewati (return ([], -1)); tiap wilayah selesai langsung disimpan.
     Return (rows, totalHit)."""
     __check_stop(instance)
     pfx = "  " * (level - 1)
-    first = __post_page(instance, ctx, api_url, payload, headers, 0, pfx)
+    ck = _RL.get('ckpt')
+    key = __region_key(payload)
+
+    if ck and key in ck['done']:
+        instance.log_message(f"{pfx}[{label}] sudah selesai (checkpoint), lewati")
+        return [], -1
+
+    first = __post_page(instance, fpage, api_url, payload, headers, 0, pfx)
     total = first.get('totalHit', 0)
- 
+
     if total <= SERVER_ROW_CAP:
         instance.log_message(f"{pfx}[{label}] {total} baris, ambil langsung")
-        rows = __collect_pages(instance, ctx, api_url, payload, headers, first, page, pfx) if total else []
+        rows = __collect_pages(instance, fpage, api_url, payload, headers, first, page, pfx) if total else []
+        __ckpt_leaf(ck, rows, key)
         return rows, total
- 
+
     if level > MAX_REGION_LEVEL:
         raise ValueError(f"[{label}] masih {total} baris (> {SERVER_ROW_CAP}) sampai level desa. "
                          f"Persempit filter wilayah di Fasih.")
- 
-    children = __list_region_children(instance, ctx, api_url, group_id, level, parent_fullcode,
+
+    children = __list_region_children(instance, fpage, api_url, group_id, level, parent_fullcode,
                                       headers, prefix_log=pfx)
     if not children:
         raise ValueError(f"[{label}] {total} baris > {SERVER_ROW_CAP} tapi tidak ada anak wilayah level {level}")
- 
+
     instance.log_message(f"{pfx}[{label}] {total} baris > {SERVER_ROW_CAP}, pecah jadi {len(children)} wilayah level {level}")
     all_rows = []
     for idx, ch in enumerate(children):
@@ -536,39 +793,50 @@ def __fetch_by_region_tree(instance, ctx, api_url, payload, headers, group_id, l
         child_payload = copy.deepcopy(payload)
         child_payload.setdefault('assignmentExtraParam', {})[f'region{level}Id'] = ch.get('id')
         child_label = f"L{level} {ch.get('fullCode')} {ch.get('name')}"
-        rows, _ = __fetch_by_region_tree(instance, ctx, api_url, child_payload, headers, group_id,
-                                         level + 1, ch.get('fullCode') or '', page, child_label)
+        rows, ctotal = __fetch_by_region_tree(instance, fpage, api_url, child_payload, headers, group_id,
+                                              level + 1, ch.get('fullCode') or '', page, child_label)
+        if ctotal < 0:  # dilewati (sudah di checkpoint): tanpa jeda
+            continue
         all_rows.extend(rows)
         instance.log_message(f"{pfx}  {child_label}: {len(rows)} baris (kumulatif {len(all_rows)})")
-        if idx < len(children) - 1:  # tidak perlu jeda setelah wilayah terakhir
+        if idx < len(children) - 1:
             pages_fetched = -(-len(rows) // max(1, ROW_REQUEST))
             extra = min(pages_fetched * REGION_PAUSE_PER_PAGE, REGION_PAUSE_EXTRA_MAX)
             __sleep_jitter(instance, REGION_PAUSE, f'ganti wilayah L{level} (+{extra:.0f}s utk {pages_fetched} hal)', extra=extra)
+    __ckpt_mark(ck, key)
     return all_rows, total
- 
- 
+
+
 # ============================================================================
 # FUNGSI GET LIST DATA
 # ============================================================================
- 
+
 def __get_list_data(instance, namadf, mode="w", sep=',', var=''):
     '''Get dataframe dari prelist link fasih untuk dijadikan bahan, kemudian export ke csv juga.
     var: ''                -> perilaku lama (gatekeeper 1000)
          'getall'          -> ambil semua, pecah per wilayah otomatis bila > 1000
          'getall:51,5103'  -> sama, tapi dibatasi prov/kab (fullCode, code, atau nama; pisah koma)
-         'getall@<groupId>' atau 'getall@<groupId>:51,5103' -> groupId diisi langsung (lewati deteksi)'''
+         'getall@<groupId>' atau 'getall@<groupId>:51,5103' -> groupId diisi langsung (lewati deteksi)
+    Mode getall punya checkpoint: bila berhenti (bot/error/close browser), jalankan lagi dgn var & filter yang sama
+    untuk melanjutkan. File: <namadf>.part.jsonl dan <namadf>.done.json (dihapus otomatis setelah CSV sukses).'''
     instance.isdone = 0
     _RL['cooldown_until'] = 0.0
     _RL['consec_429'] = 0
+    _RL['reauth'] = 0
+    _RL['ckpt'] = None
+    _RL['hdr_targets'] = []
     page = None
+    fpage = None
+    ui_page = None
     p_instance = None
     watcher = None
     try:
-        var='' if var==1 else var
+        var = '' if var == 1 else var
         getall, group_id_var, codes = __parse_var(var)
         p_instance, ctx, page = __get_playwright_page()  # konek ke playwr
         target_url = "https://fasih-sm.bps.go.id/app/api/analytic/api/v2/assignment/datatable-all-user-survey-periode"
- 
+        _RL['target_url'] = target_url
+
         group_box = {'id': ''}
         if getall and not group_id_var:
             group_box, watcher = __watch_group_id(page)
@@ -577,28 +845,42 @@ def __get_list_data(instance, namadf, mode="w", sep=',', var=''):
             instance.log_message('# Mode GETALL (groupId dari var). Klik refresh table di atas table kanan (bukan refresh page)', 'red_tag')
         else:
             instance.log_message('# Silakan klik tombol refresh table di atas table kanan (bukan refresh page)', 'red_tag')
- 
+
         captured_req, api_url, api_payload, api_headers = __get_headers(page, target_url=target_url, reload=False)
- 
+
         # lepas listener
         if watcher:
             try:
                 page.remove_listener('request', watcher)
             except Exception:
                 pass
- 
+
+        # Tab asli (`page`) = tab Fasih: sudah lolos F5 + login, dipakai untuk semua fetch & re-auth.
+        # Tab baru = tab UI (index.html), supaya tab Fasih tidak pernah pindah dari origin Fasih.
+        fpage = page
+        _RL['fasih_url'] = page.url
+        try:
+            ui_page = ctx.new_page()
+            ui_page.goto(instance.getassets('index.html'))
+            ui_page.evaluate("document.body.setAttribute('data-status', 'running')")
+        except Exception as e:
+            ui_page = None
+            instance.log_message(f"# Tab UI gagal dibuka ({str(e)[:80]}), lanjut tanpa UI", "red_tag")
+        _RL['hdr_targets'] = [(api_headers, lambda h: dict(h))]
+        instance.log_message("# Tab Fasih dipakai untuk request. Tab UI dibuka terpisah.")
+
         # first load (start=0) dengan filter UI
         base_payload = copy.deepcopy(api_payload)
-        resp = __post_page(instance, ctx, api_url, api_payload, api_headers, 0)
+        resp = __post_page(instance, fpage, api_url, api_payload, api_headers, 0)
         total_hit = resp.get('totalHit', 0)
         instance.log_message(f"# Total data terdeteksi: {total_hit}")
- 
+
         use_tree = getall and (bool(codes) or total_hit > SERVER_ROW_CAP)
- 
+
         if not getall and total_hit > SERVER_ROW_CAP:  # gatekeeper lama
             instance.log_message(f"ERROR: Total data ({total_hit}) melebihi batas {SERVER_ROW_CAP}!", "red_tag")
             raise ValueError("Silakan perkecil kriteria wilayah filter Anda di Fasih terlebih dahulu, atau pakai mode getall.")
- 
+
         if use_tree:
             group_id = group_id_var or __find_group_id(base_payload) or group_box['id']
             if not group_id:
@@ -608,46 +890,61 @@ def __get_list_data(instance, namadf, mode="w", sep=',', var=''):
             instance.log_message(f"# Mulai pemecahan per wilayah (groupId: {group_id[:8]}...)")
             instance.log_message(f"# Filter UI awal: totalHit={total_hit}, extraParam={__short_extra(base_payload)}")
             region_headers = __region_headers(api_headers)
-            parent_fc, start_level = __resolve_start(instance, ctx, api_url, base_payload,
+            _RL['hdr_targets'].append((region_headers, __region_headers))
+            parent_fc, start_level = __resolve_start(instance, fpage, api_url, base_payload,
                                                     region_headers, group_id, codes)
-            master_data_list, expected = __fetch_by_region_tree(
-                instance, ctx, api_url, base_payload, api_headers, group_id,
-                start_level, parent_fc, page)
+
+            # checkpoint: signature = file + var + filter wilayah efektif
+            sig = json.dumps({'f': os.path.basename(namadf), 'var': var,
+                              'ex': base_payload.get('assignmentExtraParam') or {}}, sort_keys=True, default=str)
+            resume_rows, done_set = __ckpt_load(instance, namadf, sig)
+            _RL['ckpt'] = {'namadf': namadf, 'sig': sig, 'done': done_set}
+            __ckpt_flush(_RL['ckpt'])
+
+            new_rows, expected = __fetch_by_region_tree(
+                instance, fpage, api_url, base_payload, api_headers, group_id,
+                start_level, parent_fc, ui_page)
+            master_data_list = resume_rows + new_rows
             if not master_data_list:
-                __diagnose_empty(instance, ctx, api_url, base_payload, api_headers)
+                __diagnose_empty(instance, fpage, api_url, base_payload, api_headers)
             master_data_list, dups = __dedup_rows(master_data_list)
-            instance.log_message(f"# Gabungan: {len(master_data_list)} baris unik (duplikat dibuang: {dups}), total server: {expected}")
-            if len(master_data_list) < expected:
+            instance.log_message(f"# Gabungan: {len(master_data_list)} baris unik (duplikat dibuang: {dups}), total server: {expected if expected >= 0 else 'n/a (resume)'}")
+            if expected >= 0 and len(master_data_list) < expected:
                 instance.log_message(f"WARNING: hasil ({len(master_data_list)}) < total server ({expected}). Ada baris di luar pembagian wilayah?", "red_tag")
         else:
-            master_data_list = __collect_pages(instance, ctx, api_url, api_payload, api_headers, resp, page)
- 
+            master_data_list = __collect_pages(instance, fpage, api_url, api_payload, api_headers, resp, ui_page)
+
         if master_data_list:
             df = pd.DataFrame(master_data_list)
             listcol = ['id', 'surveyPeriodId', 'codeIdentity', 'assignmentStatusId', 'assignmentStatusAlias', 'data1', 'data2', 'data3', 'data4', 'data5', 'data6', 'data7', 'data8', 'data9', 'data10', 'dateCreated', 'isActive', 'currentUserUsername', 'lockedByUser', 'lockedByAnother']
             df = df[[c for c in listcol if c in df.columns]]
             df['link'] = 'https://fasih-sm.bps.go.id/app/assignment/' + df['surveyPeriodId'].astype(str) + "/" + df['id'].astype(str)
- 
+            df.insert(0, 'scraped_at', f"{(n := datetime.now()).month}/{n.day}/{n.year} {n.hour}:{n.minute:02d}")
+
             if mode == "w":
                 df.to_csv(namadf, index=False, sep=sep, mode="w")
             elif mode == "a":
                 df.to_csv(namadf, index=False, sep=sep, mode="a", header=False)
- 
+
             with open(namadf, 'r') as file:
                 reader = csv.reader(file)
                 jml_brs = len(list(reader)) - 1  # minus header
+            __ckpt_clear(namadf)  # CSV final sukses -> checkpoint tidak diperlukan lagi
             instance.log_message(f"Done. List saved to '{namadf}'. Total baris: {jml_brs}", "green_tag")
         else:
             instance.log_message("Tidak ada data yang berhasil dikumpulkan.", "red_tag")
             return None
- 
+
+    except (BotDetected, ServerUnhealthy) as e:
+        instance.log_message(f"# BERHENTI: {e}. Progress tersimpan di checkpoint. "
+                             f"Login ulang lalu jalankan lagi dengan var & filter yang sama untuk melanjutkan.", "red_tag")
     except Exception as e:
         import sys
         exc_type, exc_obj, exc_tb = sys.exc_info()
         instance.log_message(f"# Terjadi error di thread getlistdata on line: {str(exc_tb.tb_lineno)} {str(e).split('Stacktrace:')[0]} ", "red_tag")
     finally:
         time.sleep(1)
-        isdone(instance, page=page, output=True)
+        isdone(instance, page=ui_page or page, output=True)
         try:
             p_instance.stop()
             instance.log_message("Koneksi Playwright di thread ditutup.")
