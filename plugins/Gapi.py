@@ -1,4 +1,4 @@
-PLUGIN_VERSION = 'v1.0.1'
+PLUGIN_VERSION = 'v1.0.2'
 
 # from __future__ import annotations
 from core import __check_stop, __get_playwright_page   # ambil dari core kalau perlu
@@ -49,6 +49,7 @@ def _load_df(path: Path, instance: Any) -> pd.DataFrame:
         df = pd.read_excel(path, engine="openpyxl")
     else:
         raise ValueError(f"Format tidak didukung: {ext}")
+    df.columns = [str(c).replace("\ufeff", "").strip() for c in df.columns]
     df = df.fillna("")
     for col in df.select_dtypes(include=["datetime64[ns]", "datetimetz"]).columns:
         df[col] = df[col].astype(str)
@@ -56,37 +57,108 @@ def _load_df(path: Path, instance: Any) -> pd.DataFrame:
     return df
 
 
+def _split_mode(entry: Any) -> tuple[str, Any]:
+    """Pisahkan mode (col/row) dari var_input_entry. Default: col."""
+    if isinstance(entry, dict):
+        return str(entry.get("mode", "col")).strip().lower(), entry.get("files", [])
+    if isinstance(entry, str):
+        head, sep, rest = entry.partition(":")
+        if sep and head.strip().lower() in ("col", "row"):
+            return head.strip().lower(), rest
+    return "col", entry
+
+
+def _unique_names(names: list[str]) -> list[str]:
+    """Nama sama dibedakan: a.csv, a (1).csv, a (2).csv"""
+    seen: dict[str, int] = {}
+    out: list[str] = []
+    for n in names:
+        c = seen.get(n, 0)
+        seen[n] = c + 1
+        if c == 0:
+            out.append(n)
+        else:
+            p = Path(n)
+            out.append(f"{p.stem} ({c}){p.suffix}")
+    return out
+
+
 def merge_csv_files(instance: Any, var_input_entry: Any) -> Path | None:
-    """Merge CSV menyamping + kolom nama file. var_input_entry: list/JSON/koma nama file."""
-    OUTPUT_FILENAME = "data_merged.csv"
+    """Merge CSV. var_input_entry: 'col:a.csv,b.csv' | 'row:a.csv,b.csv' | dict | tanpa mode = col."""
     GAP_COLS = 1
 
+    mode, raw_files = _split_mode(var_input_entry)
+    if mode not in ("col", "row"):
+        instance.log_message(f"ERROR: mode tidak valid: {mode} (pakai col/row).", 'red_tag')
+        return None
+
     base_dir = _base_dir()
-    files = _parse_entry(var_input_entry)
+    files = _parse_entry(raw_files)
     if not files:
         instance.log_message("ERROR: var_input_entry kosong.", 'red_tag')
         return None
 
-    blocks: list[pd.DataFrame] = []
-    for i, name in enumerate(files):
+    labels = _unique_names([Path(f).name for f in files])
+
+    dfs: list[pd.DataFrame] = []
+    for name in files:
         p = base_dir / name
         if not p.exists():
             instance.log_message(f"ERROR: File tidak ada: {p}", 'red_tag')
             return None
+        dfs.append(_load_df(p, instance).reset_index(drop=True))
 
-        df = _load_df(p, instance).reset_index(drop=True)
-        # Kolom pertama blok pakai nama filenya saja (header & isi)
-        df.insert(0, p.name, p.name)
-        blocks.append(df)
+    if mode == "col":
+        blocks: list[pd.DataFrame] = []
+        for i, (df, label) in enumerate(zip(dfs, labels)):
+            df.insert(0, label, label)
+            blocks.append(df)
+            if GAP_COLS > 0 and i < len(dfs) - 1:
+                for g in range(GAP_COLS):
+                    blocks.append(pd.DataFrame({f"gap_{i+1}_{g+1}": [""] * len(df)}))
+        merged = pd.concat(blocks, axis=1).fillna("")
+    else:
+        def _norm(cols: list) -> list[str]:
+            return [str(c).strip().lower() for c in cols]
 
-        if GAP_COLS > 0 and i < len(files) - 1:
-            for g in range(GAP_COLS):
-                blocks.append(pd.DataFrame({f"gap_{i+1}_{g+1}": [""] * len(df)}))
+        base_cols = list(dfs[0].columns)
+        base_norm = _norm(base_cols)
 
-    merged = pd.concat(blocks, axis=1).fillna("")
-    out_path = base_dir / OUTPUT_FILENAME
+        for label, df in zip(labels, dfs):
+            instance.log_message(f"Kolom {label} ({len(df.columns)}): {list(df.columns)}")
+
+        for i in range(1, len(dfs)):
+            label, df = labels[i], dfs[i]
+            cols = list(df.columns)
+            cn = _norm(cols)
+            if cn == base_norm:
+                df.columns = base_cols
+            elif len(cn) == len(base_norm) and sorted(cn) == sorted(base_norm) and len(set(cn)) == len(cn):
+                df.columns = cn
+                df = df[base_norm]
+                df.columns = base_cols
+                dfs[i] = df
+                instance.log_message(f"WARNING: Urutan kolom {label} beda, disesuaikan ke file pertama.", 'orange_tag')
+            elif len(cols) == len(base_cols):
+                df.columns = base_cols
+                instance.log_message(
+                    f"WARNING: Header {label} beda, dipaksa pakai header file pertama (jumlah kolom sama: {len(cols)}). "
+                    f"Asli: {cols}", 'orange_tag')
+            else:
+                missing = [c for c in base_cols if c.strip().lower() not in cn]
+                extra = [c for c in cols if c.strip().lower() not in base_norm]
+                instance.log_message(
+                    f"ERROR: Jumlah kolom {label} ({len(cols)}) != {len(base_cols)}. "
+                    f"Kurang: {missing} | Lebih: {extra}", 'red_tag')
+                return None
+
+        for label, df in zip(labels, dfs):
+            df.insert(0, "file_name", label)
+        merged = pd.concat(dfs, axis=0, ignore_index=True).fillna("")
+
+    out_path = base_dir / f"data_merged_{mode}.csv"
     merged.to_csv(out_path, index=False)
-    instance.log_message(f"Merge selesai -> {out_path.name} ({len(merged)} baris).", 'green_tag')
+    instance.log_message(f"Merge {mode} selesai -> {out_path.name} ({len(merged)} baris).", 'green_tag')
     instance.isdone = 1
     return out_path
 

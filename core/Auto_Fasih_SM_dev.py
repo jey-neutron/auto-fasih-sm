@@ -6,7 +6,7 @@ if not getattr(sys, "frozen", False):
     if _SCRIPT_DIR not in sys.path:
         sys.path.insert(0, _SCRIPT_DIR)
 import pluginloader, updater
-EXE_VERSION = 'v3.0.0'
+EXE_VERSION = 'v3.1.0'
 updater.MANIFEST_URL = "https://raw.githubusercontent.com/jey-neutron/auto-fasih-sm/masterv3/version.json"
 # ---
 import subprocess
@@ -267,6 +267,8 @@ class AutoApp:
             bd=0, relief=tk.SOLID, highlightthickness=0
         )
         # self.func1_frame.pack(fill=tk.X, pady=(10, 3))
+        self.create_input_field("Variabel Extra:", "Variabel opsional tambahan...", "var_input_entry0", self.func1_frame)
+        self.create_input_field("Save Nama File:", "Nama_File.csv", "filename_listdata", self.func1_frame, value='data.csv')#, width=15, horizon=True)
 
         self.btn_frame_2 = tk.Frame(self.func1_frame, bg=self.BG_CARD)
         self.btn_frame_2.pack(fill=tk.X, pady=7)
@@ -274,7 +276,7 @@ class AutoApp:
         # Variabel kontrol untuk menyimpan nilai radiobutton yang dipilih
         self.vwrite = tk.IntVar(value=1)
         # Label untuk menampilkan hasil pilihan
-        self.label_hasil = tk.Label(self.btn_frame_2, text="Write data.csv?", bg=self.BG_CARD, fg=self.FG_MAIN, font=('Segoe UI', 9, 'bold'))
+        self.label_hasil = tk.Label(self.btn_frame_2, text="Write on csv?", bg=self.BG_CARD, fg=self.FG_MAIN, font=('Segoe UI', 9, 'bold'))
         self.label_hasil.pack(pady=5, side=tk.LEFT)
         # radio
         self.rw1= self.make_radio(self.btn_frame_2,'Rewrite',self.vwrite,1,
@@ -284,24 +286,23 @@ class AutoApp:
                                     self.update_label_vwrite,self.ACCENT_GREEN_DARK,self.ACCENT_GREEN_DARK)
         self.rw2.pack(side=tk.LEFT, padx=2)
 
-        # main btn func 1
-        self.btn_func_1 = self.make_button(self.btn_frame_2,'Get List Data',self.run_function_1,self.ACCENT_GREEN_DARK,self.FG_MUTED, pady=3)
-        self.btn_func_1.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(10, 0))
-
         # --- btn sep ---
-        self.btn_frame_sep = tk.Frame(self.func1_frame, bg=self.BG_CARD)
-        self.btn_frame_sep.pack(fill=tk.X, pady=7)
-
         # Variabel kontrol untuk menyimpan nilai radiobutton sep csv yang dipilih
-        self.label_sep = tk.Label(self.btn_frame_sep, text="Separator csv:", bg=self.BG_CARD, fg=self.FG_MAIN, font=('Segoe UI', 9, 'bold'))
+        self.label_sep = tk.Label(self.btn_frame_2, text=" separator csv:", bg=self.BG_CARD, fg=self.FG_MAIN, font=('Segoe UI', 9, 'bold'))
         self.label_sep.pack(pady=5, side=tk.LEFT)
         # radio
-        self.rsep1= self.make_radio(self.btn_frame_sep,',',self.pilsep,",",
+        self.rsep1= self.make_radio(self.btn_frame_2,',',self.pilsep,",",
                                     self.update_label_sep,self.ACCENT_GREEN_DARK,self.ACCENT_GREEN_DARK)
         self.rsep1.pack(side=tk.LEFT, padx=(5, 2))
-        self.rsep2= self.make_radio(self.btn_frame_sep,';',self.pilsep,";",
+        self.rsep2= self.make_radio(self.btn_frame_2,';',self.pilsep,";",
                                     self.update_label_sep,self.ACCENT_GREEN_DARK,self.ACCENT_GREEN_DARK)
         self.rsep2.pack(side=tk.LEFT, padx=2)
+
+        # main btn func 1
+        # self.btn_func_1 = self.make_button(self.btn_frame_2,'Get List Data',self.run_function_1, self.ACCENT_GREEN_DARK,self.FG_MUTED, pady=3)
+        # self.btn_func_1.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(10, 0))
+        self.btn_func_1 = self.make_button(self.func1_frame,'Get List Data',self.run_function_1, self.ACCENT_GREEN_DARK,self.FG_MUTED)
+        self.btn_func_1.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0,0)) # 0 4
 
         # --- SECTION 2 : Input Fields Khusus Fungsi 2 (LabelFrame) --- pindah keatas header section 2 nya
         # self.toggle_btn = self.make_button(self.main_frame,"▶ Run Main Function",
@@ -759,6 +760,63 @@ class AutoApp:
         entry.bind('<FocusIn>', lambda event, e=entry, p=placeholder: self.clear_placeholder(e, p))
         entry.bind('<FocusOut>', lambda event, e=entry, p=placeholder: self.restore_placeholder(e, p))
 
+        # --- Undo/Redo per kelompok (debounce 600ms) ---
+        hist = {'stack': [(value if value else '', 0)], 'redo': [], 'timer': None, 'lock': False}
+
+        def is_placeholder():
+            return entry.get() == placeholder and str(entry.cget('fg')).lower() == '#c7c7c7'
+
+        def commit():
+            hist['timer'] = None
+            if hist['lock'] or is_placeholder():
+                return
+            text = entry.get()
+            if text != hist['stack'][-1][0]:
+                hist['stack'].append((text, entry.index(tk.INSERT)))
+                hist['redo'].clear()
+                del hist['stack'][:-100]  # batasi 100 langkah
+
+        def schedule(event=None):
+            if hist['timer']:
+                entry.after_cancel(hist['timer'])
+            hist['timer'] = entry.after(600, commit)
+
+        def flush_pending():
+            if hist['timer']:
+                entry.after_cancel(hist['timer'])
+                commit()
+
+        def apply_state(text, pos):
+            hist['lock'] = True
+            entry.delete(0, tk.END)
+            entry.insert(0, text)
+            entry.config(fg='#ffffff')
+            entry.icursor(pos)
+            hist['lock'] = False
+
+        def undo(event=None):
+            flush_pending()
+            if len(hist['stack']) > 1:
+                hist['redo'].append(hist['stack'].pop())
+                apply_state(*hist['stack'][-1])
+            return 'break'
+
+        def redo(event=None):
+            flush_pending()
+            if hist['redo']:
+                state = hist['redo'].pop()
+                hist['stack'].append(state)
+                apply_state(*state)
+            return 'break'
+
+        entry.bind('<KeyRelease>', schedule, add='+')
+        entry.bind('<<Paste>>', lambda e: entry.after_idle(commit), add='+')
+        entry.bind('<<Cut>>', lambda e: entry.after_idle(commit), add='+')
+        for k in ('<Control-z>', '<Control-Z>'):
+            entry.bind(k, undo)
+        for k in ('<Control-y>', '<Control-Y>'):
+            entry.bind(k, redo)
+
     # --toggle section frame
     def toggle_section(self, target_frame, target_button, other_frame, other_button):
         # 1. Jika frame yang diklik saat ini sedang terbuka, cukup tutup saja
@@ -906,6 +964,7 @@ class AutoApp:
     # --update untuk radiobtn vwrite
     def update_label_vwrite(self):
         """Fungsi yang dipanggil saat radiobutton write csv diklik."""
+        filenama = self.filename_listdata.get()
         def _csv_exists(self, filename="data.csv"):
             base_dir = pluginloader.find_base_dir()
             # Cek di folder utama (sejajar exe/script), lalu fallback ke subfolder 'dist' jika ada
@@ -914,16 +973,16 @@ class AutoApp:
                     return True
             return False
         if self.vwrite.get() == 1:
-            self.log_message(f"- Write data.csv terpilih: Rewrite")
+            self.log_message(f"- Write csv terpilih: Rewrite")
             self.rw1.config(fg=self.FG_MAIN)
             self.rw2.config(fg=self.FG_MUTED)
         else:
             self.rw2.config(fg=self.FG_MAIN)
             self.rw1.config(fg=self.FG_MUTED)
-            if self._csv_exists("data.csv"):
-                self.log_message(f"- Write data.csv terpilih: Append to data.csv")
+            if self._csv_exists(filenama):
+                self.log_message(f"- Write csv terpilih: Append to {filenama}")
             else:
-                self.log_message(f"data.csv tidak ditemukan, harap pilih 'Rewrite'", tag="red_tag")
+                self.log_message(f"{filenama} tidak ditemukan, harap pilih 'Rewrite'", tag="red_tag")
         pass
 
     def clear_placeholder(self, entry, placeholder):
@@ -1031,9 +1090,9 @@ class AutoApp:
         self.log_message("Cleared! Aplikasi dimulai. Selamat datang!")
 
         if self.vwrite.get() == 1:
-            self.log_message(f"- Write data.csv terpilih: Rewrite")
+            self.log_message(f"- Write csv terpilih: Rewrite")
         else:
-            self.log_message(f"- Write data.csv terpilih: Append")
+            self.log_message(f"- Write csv terpilih: Append")
 
         if self.val_approv.get() == 1:
             self.log_message(f"- Approval terpilih: Ya, sekalian diapprove")
@@ -1253,7 +1312,13 @@ class AutoApp:
                 mode = 'w'
             elif self.vwrite.get() == 0:
                 mode = 'a'
-            self.thread = threading.Thread(target=__get_list_data, args=(self, "data.csv",mode, self.pilsep.get()))
+            var_input = self.var_input_entry0.get()
+            if var_input == "Variabel opsional tambahan..." or var_input == "" or var_input == None: var_input =1
+            # func1
+            filenama = self.filename_listdata.get()
+            if filenama and not filenama.lower().endswith(".csv"):
+                filenama += ".csv"
+            self.thread = threading.Thread(target=__get_list_data, args=(self, filenama, mode, self.pilsep.get(),var_input))
             self.thread.start()
         except Exception as e:
             self.isdone = 1
