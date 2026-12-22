@@ -14,7 +14,7 @@ USER_BROWSER_PATH = r"C:\chrome-win\chrome.exe"
 # =====================================================================
 # KONFIGURASI SISTEM
 # =====================================================================
-CORE_VERSION = 'v3.1.2'
+CORE_VERSION = 'v3.1.3'
 APP_VERSION = CORE_VERSION         # alias, dipakai ver() & judul window
 
 # --- Request & worker ---
@@ -30,7 +30,6 @@ PAGE_BATCH_SIZE = 5                # tiap N halaman -> jeda panjang
 PAGE_DELAY = (3.0, 8.0)           # jeda antar halaman
 BATCH_PAUSE = (20.0, 40.0)          # jeda panjang tiap PAGE_BATCH_SIZE halaman
 REGION_PAUSE = (15.0, 30.0)        # jeda saat pindah wilayah (kec/desa)
-PAGE_BATCH_SIZE = 5
 REGION_PAUSE_PER_PAGE = 1.0        # tambahan jeda per halaman yg baru diambil
 REGION_PAUSE_EXTRA_MAX = 15.0      # batas atas tambahan jeda di atas
 REGION_LIST_PAUSE = (1.0, 2.5)     # jeda sebelum GET daftar wilayah
@@ -65,8 +64,8 @@ TRANSIENT_MARKERS = ("429", "502", "503", "504", "408", "timeout", "timed out",
 REAUTH_MARKERS = ("401", "403", "405")
 
 # --- State runtime (bukan konstanta, jangan diubah manual) ---
-_RL = {'cooldown_until': 0.0, 'consec_429': 0}   # state rate-limit global per run
-_tl = threading.local()                          # penanda stagger per worker thread
+_RL = {'cooldown_until': 0.0, 'consec_429': 0}  # state rate-limit global
+_tl = threading.local()  # penanda stagger per worker thread
 
 # --- Browser ---
 CHROME_PORT = "http://localhost:9222"
@@ -104,7 +103,6 @@ import csv
 import copy
 import inspect
 import json
-import os
 import random
 import sys
 import time
@@ -295,59 +293,6 @@ def __is_bot_text(x):
 # REQUEST VIA TAB BROWSER (JS F5 ikut jalan, cookie tetap segar)
 # ============================================================================
 
-class BotDetected(Exception):
-    """Session ditolak (F5 bot challenge / 401 / 403 / 405). Perlu login ulang."""
-
-
-class ServerUnhealthy(Exception):
-    """429 beruntun berkali-kali: kemungkinan WAF block / maintenance."""
-
-
-_EXTRA_TRANSIENT = ('timeout', 'http 429', 'http 5', 'http 0', 'fetch error')
-_FETCH_DROP_PREFIX = ('sec-', 'user-agent', 'referer', 'origin', 'accept-encoding',
-                      'connection', 'cookie', 'content-length', 'host')
-
-
-def __sleep(instance, seconds):
-    """Sleep per 1 detik supaya tombol stop tetap responsif."""
-    end = time.monotonic() + seconds
-    while True:
-        __check_stop(instance)
-        left = end - time.monotonic()
-        if left <= 0:
-            return
-        time.sleep(min(1.0, left))
-
-
-def __sleep_jitter(instance, rng, reason='', extra=0.0, log=True):
-    """Tidur acak dalam rentang rng (+ extra). log=False untuk jeda pendek."""
-    t = random.uniform(*rng) + extra
-    if log:
-        instance.log_message(f"  ~ jeda {t:.1f}s ({reason})")
-    __sleep(instance, t)
-
-
-def __wait_global_cooldown(instance):
-    left = _RL['cooldown_until'] - time.monotonic()
-    if left > 0:
-        instance.log_message(f"  ~ cooldown 429 aktif, tunggu {left:.0f}s")
-        __sleep(instance, left)
-
-
-def __is_bot_text(x):
-    if not isinstance(x, str):
-        return False
-    low = x.lstrip()[:1]
-    if low in ('{', '['):
-        return False
-    t = x.lower()
-    return any(m in t for m in BOT_MARKERS)
-
-
-# ============================================================================
-# REQUEST VIA TAB BROWSER (JS F5 ikut jalan, cookie tetap segar)
-# ============================================================================
-
 def __browser_request(instance, fpage, method, url, headers, payload=None, prefix_log=''):
     """fetch() dari dalam tab Fasih. Return JSON (dict/list).
     Raise BotDetected (401/403/405/halaman challenge), RuntimeError('HTTP ...') utk transient, ValueError utk lainnya."""
@@ -429,7 +374,7 @@ def __reauth(instance, fpage, reason, prefix_log=''):
     if n > MAX_REAUTH:
         raise BotDetected(f"Re-auth melebihi {MAX_REAUTH}x: {reason[:100]}")
     instance.log_message(f"{prefix_log}! Bot terdeteksi ({reason[:80]}). Re-auth {n}/{MAX_REAUTH}: "
-                         f"buka TAB FASIH (tab baru), selesaikan challenge bila ada, lalu klik refresh table.", "red_tag")
+                        f"buka TAB FASIH (tab baru), selesaikan challenge bila ada, lalu klik refresh table.", "red_tag")
     try:
         fpage.bring_to_front()
     except Exception:
@@ -1208,8 +1153,7 @@ worker_resume_on_jeda.set()  # True = jalan, False = pause, jeda berkala
 worker_abort = threading.Event()  # set bila ServerUnhealthy -> hentikan semua
 global_hitapi_counter = 0
 global_hitretry = 0
-_RL = {'cooldown_until': 0.0, 'consec_429': 0}  # state rate-limit global
-_tl = threading.local()  # penanda stagger per worker thread
+
 
 def __reset_worker_state(site_url=None):
     """Reset state anti-bot untuk run baru (dipakai __mainfunc dan kiap_addkeg)."""
