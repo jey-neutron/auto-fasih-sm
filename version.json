@@ -11,9 +11,9 @@
       "sha256": "e1993577d5f5416c70e0e6ba8496ceb93c806641b2febf073fc7f5eaccbb31b7"
     },
     "addon.py": {
-      "version": "v1.0.1",
+      "version": "v1.0.2",
       "url": "https://raw.githubusercontent.com/jey-neutron/auto-fasih-sm/masterv3/plugins/addon.py",
-      "sha256": "c4c754665556f4e677fe3250982cc91f198086d8bcb806635055b87f6cbba655"
+      "sha256": "000bfdbe1a767dd65c98f64afccfcc55c4e96735e7800ae66e69b77120619402"
     },
     "fsh.py": {
       "version": "v1.0.2",

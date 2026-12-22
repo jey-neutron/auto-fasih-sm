@@ -2,7 +2,7 @@
 # plugins/addon.py  -- Fungsi tambahan (QR, mail merge, kurs, otp, seedata)
 # Taruh file ini di folder plugins/ (di samping exe). Fungsi publik (tanpa awalan _) otomatis muncul di dropdown.
 # =====================================================================
-PLUGIN_VERSION = 'v1.0.1'
+PLUGIN_VERSION = 'v1.0.2'
 
 import json
 import os
@@ -225,24 +225,64 @@ def getotp(instance, var=''):
     finally:
         instance.isdone = 1
 
+import json
+import os
+import pandas as pd
+
 def seedata(instance, var):
-    '''Get detail data pada csv dan index data terpilih [Pake "NonApprov" ya]'''
+    '''Get detail data pada csv/json/txt raw dan index data terpilih [Pake "NonApprov" ya], limit char 4000 if json. Var blm digunain'''
     instance.isdone = 0
-    filename = instance.filename_entry.get()
+    filename = instance.filename_entry.get().strip()
     try:
         idx = int(instance.start_row_entry.get())
-    except:
+    except Exception:
         idx = 0
-    #time.sleep(1)
-    instance.log_message(f"Getting detail data {filename} on index {idx}...")
-    # GETTING DATA FROM FASIH OPEN DETAIL
+
+    ext = os.path.splitext(filename)[1].lower()
+    instance.log_message(f"Getting detail data {filename} ({ext or 'unknown'}) on index {idx}...")
+
     try:
-        df = pd.read_csv(filename, sep=instance.pilsep.get())
-        instance.log_message(f"\n{df.loc[idx]}")
+        if ext == ".json":
+            with open(filename, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, list):
+                item = raw[idx]
+                instance.log_message(f"\n{json.dumps(item, indent=2, ensure_ascii=False, default=str)}")
+            elif isinstance(raw, dict):
+                for k in ("searchData", "data", "items", "rows"):
+                    if isinstance(raw.get(k), list):
+                        instance.log_message(f"\n{json.dumps(raw[k][idx], indent=2, ensure_ascii=False, default=str)}")
+                        break
+                else:
+                    instance.log_message(f"\n{json.dumps(raw, indent=2, ensure_ascii=False, default=str)}")
+            else:
+                instance.log_message(f"\n{raw}")
+
+        elif ext == ".txt":
+            with open(filename, "r", encoding="utf-8", errors="replace") as f:
+                text = f.read()
+            try:
+                parsed = json.loads(text)
+                if isinstance(parsed, list):
+                    payload = parsed[idx]
+                else:
+                    payload = parsed
+                instance.log_message(f"\n{json.dumps(payload, indent=2, ensure_ascii=False, default=str)}")
+            except json.JSONDecodeError:
+                # limit = int(var) if str(var).isdigit() else 4000
+                limit=4000
+                snippet = text[idx:idx + limit] if idx > 0 and idx < len(text) else text[:limit]
+                instance.log_message(f"\n{snippet}")
+
+        else:
+            df = pd.read_csv(filename, sep=instance.pilsep.get())
+            instance.log_message(f"\n{df.loc[idx]}")
+
     except Exception as e:
         instance.log_message(f'ERROR: {e}', tag="red_tag")
         instance.isdone = 1
         return
+
     instance.log_message("Done. Please enlarge the window")
     instance.isdone = 1
 
