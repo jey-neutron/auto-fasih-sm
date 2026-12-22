@@ -2,7 +2,7 @@
 # plugins/kiap.py  -- KIAP / Kipapp
 # Taruh file ini di folder plugins/ (di samping exe). Fungsi publik (tanpa awalan _) otomatis muncul di dropdown.
 # =====================================================================
-PLUGIN_VERSION = 'v1.0.2'
+PLUGIN_VERSION = 'v1.0.3'
 
 import os
 import sys
@@ -20,6 +20,7 @@ from core import (
     __row_parent_worker,
     __reset_worker_state,
     __run_api_request,
+    __open_ui_tab,
     CHROME_PORT,
     MAX_WORKERS,
 )
@@ -121,21 +122,6 @@ def kiap_addkeg(instance, var):
         if '340' not in str(var):
             raise ValueError('NIP lama bener atau belum diinput?')
 
-        # progres disimpan ke salinan CSV, file excel tidak ditimpa
-        progress_file = os.path.splitext(filename)[0] + '_progress.csv'
-        key_cols = sorted(kolwjb | ({'id'} & set(df.columns)))
-        def row_key(r):  # '100.0' dianggap sama dengan '100'
-            return tuple(str(r[k]).removesuffix('.0') for k in key_cols)
-        if os.path.exists(progress_file):
-            # kalau gagal dibaca -> error & berhenti, supaya tidak input dobel
-            old = pd.read_csv(progress_file, sep=instance.pilsep.get(), dtype=str, keep_default_na=False)
-            done = {row_key(r) for r in old.to_dict(orient='records') if r['status_work'] == 'True'}
-            for r in dflist:
-                if row_key(r) in done:
-                    r['status_work'] = True
-            instance.log_message(f"# Lanjut dari {progress_file}: {sum(r['status_work'] is True for r in dflist)} baris sudah done", 'green_tag')
-        instance.log_message(f'# Progres disimpan ke "{progress_file}", "{filename}" tidak diubah', 'green_tag')
-
         # 2. Baru connect playwright
         p_instance, ctx, page = __get_playwright_page()
         page.goto('https://kipapp.bps.go.id/#/home')
@@ -148,9 +134,7 @@ def kiap_addkeg(instance, var):
         __reset_worker_state(page.url)
         # UI index.html di tab baru
         try:
-            ui_page = ctx.new_page()
-            ui_page.goto(instance.getassets('index.html'))
-            ui_page.evaluate("document.body.setAttribute('data-status', 'running')")
+            ui_page = __open_ui_tab(instance, ctx, 'running', back_to=page)
         except Exception as e_ui:
             ui_page = None
             instance.log_message(f"# Tab UI gagal dibuka ({str(e_ui)[:80]}), lanjut tanpa UI", "red_tag")
@@ -171,7 +155,7 @@ def kiap_addkeg(instance, var):
                 worker_id = (idx % MAX_WORKERS) + 1
                 try:
                     f = executor.submit(
-                        __row_mainfunc, i, instance, lendf, dflist, idlog, progress_file, None,
+                        __row_mainfunc, i, instance, lendf, dflist, idlog, filename, None,
                         api_headers, False, worker_id, CHROME_PORT,
                         True, 'post', target_url=target_url, payload=payload
                     )
@@ -182,7 +166,7 @@ def kiap_addkeg(instance, var):
 
             __row_parent_worker(instance, futures, page, api_headers, reauth_url='https://kipapp.bps.go.id/api/')
 
-        instance.log_message(f"# DONEEE progres ada di {progress_file} ---------------------------------")
+        instance.log_message(f"# DONEEE file {filename} updated ---------------------------------")
     except Exception as e:
         exc_type, exc_obj, exc_tb = sys.exc_info()
         instance.log_message(f"# Terjadi error on line: {str(exc_tb.tb_lineno)} ({str(e).split('Stacktrace:')[0]})", 'red_tag')

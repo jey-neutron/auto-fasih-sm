@@ -14,7 +14,7 @@ USER_BROWSER_PATH = r"C:\chrome-win\chrome.exe"
 # =====================================================================
 # KONFIGURASI SISTEM
 # =====================================================================
-CORE_VERSION = 'v3.1.3'
+CORE_VERSION = 'v3.1.4'
 APP_VERSION = CORE_VERSION         # alias, dipakai ver() & judul window
 
 # --- Request & worker ---
@@ -198,29 +198,77 @@ def getrandomcat(instance, var=1):
     instance.log_area.see("end")
     __check_stop(instance)
 
-def __open_ui_tab(instance, ctx, status='running', front=False):
-    """Buka/pakai tab UI (index.html) tanpa menyentuh tab Fasih. Raise bila gagal (tab kosong ditutup)."""
-    url = instance.getassets('index.html')
+_UI_SRV = {'url': None}
+
+def __ui_url(instance):
+    """URL index.html lewat server HTTP lokal (127.0.0.1) supaya tab baru tidak menggantung di file://.
+    Server jalan sekali per proses, di thread daemon. Gagal -> fallback ke file://."""
+    if _UI_SRV['url']:
+        return _UI_SRV['url']
+    fileurl = instance.getassets('index.html')
+    try:
+        import functools, threading
+        from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+        folder = os.path.dirname(instance.getassets('index.html', ospath=True))
+
+        class _Quiet(SimpleHTTPRequestHandler):
+            def log_message(self, *a, **k):
+                pass
+
+        srv = ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(_Quiet, directory=folder))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        _UI_SRV['url'] = f"http://127.0.0.1:{srv.server_address[1]}/index.html"
+        instance.log_message(f"# UI server lokal: {_UI_SRV['url']}")
+    except Exception as e:
+        instance.log_message(f"# UI server lokal gagal ({str(e)[:80]}), pakai file://", "red_tag")
+        return fileurl
+    return _UI_SRV['url']
+
+
+def __open_ui_tab(instance, ctx, status='running', front=False, back_to=None):
+    """Buka/pakai tab UI (index.html) TANPA menyentuh tab Fasih.
+    Tab dibuat langsung dgn URL lewat CDP (Target.createTarget), bukan ctx.new_page()+goto, karena
+    goto di tab baru bisa menggantung di about:blank. Raise bila gagal."""
+    url = __ui_url(instance)
     instance.log_message(f"# UI url: {url} | tab terbuka: {[pg.url[:50] for pg in ctx.pages]}")
     if not url:
         raise ValueError("getassets() gagal: folder assets/index.html tidak ketemu")
-    ui = next((pg for pg in ctx.pages if pg.url == url), None)
-    created = ui is None
-    if created:
-        ui = ctx.new_page()
-    try:
-        ui.goto(url, wait_until='domcontentloaded', timeout=15000)
-        if status != 1:
-            ui.evaluate(f"document.body.setAttribute('data-status', '{status}')")
-        if front:
-            ui.bring_to_front()
-    except Exception:
-        if created:
+
+    def _find():
+        for pg in ctx.pages:
             try:
-                ui.close()
+                if pg.url.startswith(url):
+                    return pg
             except Exception:
                 pass
-        raise
+        return None
+
+    ui = _find()
+    if ui is None:
+        bs = ctx.browser.new_browser_cdp_session()
+        try:
+            bs.send('Target.createTarget', {'url': url})
+        finally:
+            try:
+                bs.detach()
+            except Exception:
+                pass
+        end = time.monotonic() + 10
+        while ui is None and time.monotonic() < end:
+            time.sleep(0.3)
+            ui = _find()
+        if ui is None:
+            raise ValueError("Tab UI dibuat tapi tidak muncul di daftar tab (10s)")
+    try:
+        ui.wait_for_selector('body', state='attached', timeout=8000)
+        if status != 1:
+            ui.evaluate(f"document.body.setAttribute('data-status', '{status}')")
+    except Exception as e:
+        instance.log_message(f"# Tab UI terbuka tapi status belum diset ({str(e)[:60]})", "red_tag")
+    if front:
+        ui.bring_to_front()
+    elif back_to is not None:
+        back_to.bring_to_front()  # fokus kembali ke tab Fasih
     return ui
 
 def render(instance, var):
@@ -661,7 +709,6 @@ def __collect_pages(instance, fpage, api_url, payload, headers, first_resp, page
         __check_stop(instance)
         if page:
             try:
-                page.goto(instance.getassets('index.html'))
                 page.evaluate("document.body.setAttribute('data-status', 'running')")
             except Exception:
                 pass
@@ -849,7 +896,7 @@ def __get_list_data(instance, namadf, mode="w", sep=',', var=''):
         fpage = page
         _RL['fasih_url'] = page.url
         try:
-            ui_page = __open_ui_tab(instance, ctx, 'running')
+            ui_page = __open_ui_tab(instance, ctx, 'running', back_to=page)
         except Exception as e:
             ui_page = None
             instance.log_message(f"# Tab UI gagal dibuka ({str(e)[:100]}), lanjut tanpa UI", "red_tag")
@@ -937,7 +984,6 @@ def __get_list_data(instance, namadf, mode="w", sep=',', var=''):
             instance.log_message("Koneksi Playwright di thread ditutup.")
         except (NameError, AttributeError):
             pass
-
 
 # =====================================================================
 # FUNC CORE 
