@@ -14,7 +14,7 @@ USER_BROWSER_PATH = r"C:\chrome-win\chrome.exe"
 # =====================================================================
 # KONFIGURASI SISTEM
 # =====================================================================
-CORE_VERSION = 'v3.1.4'
+CORE_VERSION = 'v3.1.5'
 APP_VERSION = CORE_VERSION         # alias, dipakai ver() & judul window
 
 # --- Request & worker ---
@@ -234,17 +234,30 @@ def __open_ui_tab(instance, ctx, status='running', front=False, back_to=None):
     if not url:
         raise ValueError("getassets() gagal: folder assets/index.html tidak ketemu")
 
+    def _is_ui_page(pg):
+        try:
+            u = pg.url or ''
+            if u.startswith(url):
+                return True
+            pu, pr = urlparse(url), urlparse(u)
+            if pu.path and pr.path.endswith('/index.html') and (
+                (pu.scheme == 'http' and pr.hostname == '127.0.0.1') or
+                (pu.scheme == 'file' and pr.scheme == 'file')
+            ):
+                return True
+        except Exception:
+            pass
+        return False
+
     def _find():
         for pg in ctx.pages:
-            try:
-                if pg.url.startswith(url):
-                    return pg
-            except Exception:
-                pass
+            if _is_ui_page(pg):
+                return pg
         return None
 
     ui = _find()
     if ui is None:
+        before_ids = {id(pg) for pg in ctx.pages}
         bs = ctx.browser.new_browser_cdp_session()
         try:
             bs.send('Target.createTarget', {'url': url})
@@ -257,9 +270,20 @@ def __open_ui_tab(instance, ctx, status='running', front=False, back_to=None):
         while ui is None and time.monotonic() < end:
             time.sleep(0.3)
             ui = _find()
+            if ui is None:
+                for pg in ctx.pages:
+                    if id(pg) not in before_ids and pg is not back_to:
+                        try:
+                            if (pg.url or '') in ('', 'about:blank') or _is_ui_page(pg):
+                                ui = pg
+                                break
+                        except Exception:
+                            pass
         if ui is None:
             raise ValueError("Tab UI dibuat tapi tidak muncul di daftar tab (10s)")
     try:
+        if (ui.url or '') in ('', 'about:blank'):
+            ui.wait_for_url(lambda u: bool(u) and u != 'about:blank', timeout=8000)
         ui.wait_for_selector('body', state='attached', timeout=8000)
         if status != 1:
             ui.evaluate(f"document.body.setAttribute('data-status', '{status}')")
@@ -868,10 +892,31 @@ def __get_list_data(instance, namadf, mode="w", sep=',', var=''):
     watcher = None
     try:
         var = '' if var == 1 else var
+        var_str = var.strip() if isinstance(var, str) else ''
+        var_low = var_str.lower()
+        test_mode = var_low == 'test' or var_low.startswith('test:')
+        test_delay = 5.0
+        if var_low.startswith('test:'):
+            raw_sec = var_str.split(':', 1)[1].strip()
+            try:
+                test_delay = max(0.0, float(raw_sec))
+            except ValueError:
+                test_delay = 5.0
         getall, group_id_var, codes = __parse_var(var)
         p_instance, ctx, page = __get_playwright_page()  # konek ke playwr
         target_url = "https://fasih-sm.bps.go.id/app/api/analytic/api/v2/assignment/datatable-all-user-survey-periode"
         _RL['target_url'] = target_url
+
+        if test_mode:
+            instance.log_message(f"# Mode TEST aktif ({test_delay:g}s): skip request API, buka index.html di tab baru.", "green_tag")
+            try:
+                ui_page = __open_ui_tab(instance, ctx, 'running', front=True, back_to=None)
+            except Exception as e:
+                ui_page = None
+                instance.log_message(f"# Tab UI gagal dibuka ({str(e)[:100]})", "red_tag")
+            if test_delay > 0:
+                __sleep_jitter(instance, (test_delay * 0.8, test_delay * 1.2), f'mode test ~{test_delay:g}s')
+            return
 
         group_box = {'id': ''}
         if getall and not group_id_var:
@@ -978,7 +1023,7 @@ def __get_list_data(instance, namadf, mode="w", sep=',', var=''):
         instance.log_message(f"# Terjadi error di thread getlistdata on line: {str(exc_tb.tb_lineno)} {str(e).split('Stacktrace:')[0]} ", "red_tag")
     finally:
         time.sleep(1)
-        isdone(instance, page=ui_page or page, output=True)
+        isdone(instance, page=ui_page, output=True, navigate_ui=ui_page is not None)
         try:
             p_instance.stop()
             instance.log_message("Koneksi Playwright di thread ditutup.")
@@ -1089,7 +1134,7 @@ def __run_api_request(instance, context, method, target_url, target_id, msg="", 
         return None
 
 # Function penunjang get header utk diinject
-def __get_headers(page, target_url, reload=True):
+def __get_headers(page, target_url, reload=True, instance=None):
     '''Get Header with reload, target_url adalah url expected after page reload. Jika ga reload, target_url adalah url yg diexpect ketika user trigger sesuatu dalam rentang 1 menit/TIMEOUT_REQ'''
     captured_req = []
     if reload:
@@ -1101,12 +1146,47 @@ def __get_headers(page, target_url, reload=True):
         page.wait_for_load_state('networkidle')  # get semua req dlu
         page.remove_listener('request', request_handler)  # remove listener save memori
     else:
-        with page.expect_request(
-            lambda request: target_url in request.url, timeout=TIMEOUT_REQUEST
-        ) as req_info:
-            # Blok ini sengaja dikosongkan karena kita menunggu aksi manual dari user di browser
-            pass
-        captured_req.append(req_info.value)
+        stop_evt = getattr(instance, 'stop_event', None) if 'instance' in locals() else None
+        # Cek stop_event dari frame pemanggil bila ada (signature __get_headers tetap sama)
+        if stop_evt is None:
+            import inspect
+            fr = inspect.currentframe()
+            try:
+                while fr is not None:
+                    inst = fr.f_locals.get('instance')
+                    if inst is not None and hasattr(inst, 'stop_event'):
+                        stop_evt = inst.stop_event
+                        break
+                    fr = fr.f_back
+            finally:
+                del fr
+
+        matched = []
+        def _on_req(request):
+            try:
+                if target_url in request.url:
+                    matched.append(request)
+            except Exception:
+                pass
+
+        page.on('request', _on_req)
+        try:
+            deadline = time.monotonic() + (TIMEOUT_REQUEST / 1000.0)
+            while not matched:
+                if stop_evt is not None and stop_evt.is_set():
+                    raise InterruptedError("Process stopped by user.")
+                if time.monotonic() >= deadline:
+                    raise PlaywrightTimeoutError(f"Timeout {TIMEOUT_REQUEST}ms menunggu request: {target_url}")
+                try:
+                    page.wait_for_timeout(250)
+                except Exception:
+                    time.sleep(0.25)
+        finally:
+            try:
+                page.remove_listener('request', _on_req)
+            except Exception:
+                pass
+        captured_req.append(matched[-1])
 
     if not captured_req:
         raise ValueError('No Match Request sent')
@@ -1175,7 +1255,7 @@ def __cleanup_worker(instance, page, p_instance, remove_tmpfile=False):
             os.remove('data_survey.json')
         except Exception:
             instance.log_message("Ups, File emang gada")
-    isdone(instance, page=page, output=True)
+    isdone(instance, page=page, output=True, navigate_ui=page is not None)
     try:
         p_instance.stop()
         instance.log_message("Koneksi Playwright di thread ditutup.")
@@ -1607,9 +1687,7 @@ def __mainfunc(instance, filename, cekapprov, target_rows, is_single, func=None,
         # Tab Fasih tetap di Fasih. UI di tab baru.
         _RL['fasih_url'] = page.url
         try:
-            ui_page = ctx.new_page()
-            ui_page.goto(instance.getassets('index.html'))
-            ui_page.evaluate("document.body.setAttribute('data-status', 'running')")
+            ui_page = __open_ui_tab(instance, ctx, 'running', front=False, back_to=page)
         except Exception as e:
             ui_page = None
             instance.log_message(f"# Tab UI gagal dibuka ({str(e)[:80]}), lanjut tanpa UI", "red_tag")
@@ -1667,7 +1745,7 @@ def __mainfunc(instance, filename, cekapprov, target_rows, is_single, func=None,
         instance.log_message(f"Error di thread data __mainfunc: {e}", tag="red_tag")
     finally:
         if p_instance is not None:
-            __cleanup_worker(instance, ui_page or page, p_instance, remove_tmpfile=True)
+            __cleanup_worker(instance, ui_page, p_instance, remove_tmpfile=True)
 
 
 # =====================================================================
@@ -1738,13 +1816,17 @@ def __loginsso(instance, link):
     except Exception as e:
         instance.log_message(f"Error di thread data loginsso: {e}", tag="red_tag")
 
-def isdone(instance, page=None,output=None):
+def isdone(instance, page=None, output=None, navigate_ui=True):
     '''Alternatif instance.isdone=1 karena bug'''
     instance.change_status("STATUS: DONE! Running selesai", color="green")
     instance.set_button_disabled(instance.btn_stop_app,disabled=True, active_bg=instance.BG_INPUT)
     if page:
-        page.goto(instance.getassets('index.html'))
-        page.evaluate("document.body.setAttribute('data-status', 'done')")
+        try:
+            if navigate_ui:
+                page.goto(instance.getassets('index.html'))
+            page.evaluate("document.body.setAttribute('data-status', 'done')")
+        except Exception:
+            pass
     if output:
         instance.log_message(f"Running program berhasil diproses. Cek file output", tag="green_tag")        
     else:
