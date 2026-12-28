@@ -2,7 +2,7 @@
 # plugins/addon.py  -- Fungsi tambahan (QR, mail merge, kurs, otp, seedata)
 # Taruh file ini di folder plugins/ (di samping exe). Fungsi publik (tanpa awalan _) otomatis muncul di dropdown.
 # =====================================================================
-PLUGIN_VERSION = 'v1.0.2'
+PLUGIN_VERSION = 'v1.0.3'
 
 import json
 import os
@@ -12,26 +12,36 @@ import pandas as pd
 import qrcode
 from PIL import Image, ImageDraw, ImageFont
 
+from core import (
+    isdone,
+)
 
 def genQR(instance=None, var='', namafile='', pathfolder = ''):
     '''Membuat QR code dari variable yg diisikan'''
+    instance.isdone = 0
+    try:
+        namafile = 'qrcode.png' if namafile == '' else str(namafile).replace(" ", "_") + '.png'
+        path_simpan = os.path.join(namafile) if pathfolder=='' else os.path.join(pathfolder, namafile)
+        var = str(var)
+        if var=='':
+            return 'Isi_QR_code_kosong'
+        
+        # Buat QR Code
+        qr = qrcode.QRCode(box_size=10, border=2)
+        qr.add_data(var)
+        qr.make(fit=True)
+        img = qr.make_image(fill_color="black", back_color="white")
+        img.save(path_simpan)
 
-    namafile = 'qrcode.png' if namafile == '' else str(namafile).replace(" ", "_") + '.png'
-    path_simpan = os.path.join(namafile) if pathfolder=='' else os.path.join(pathfolder, namafile)
-    var = str(var)
-    if var=='':
-        return 'Isi_QR_code_kosong'
-    
-    # Buat QR Code
-    qr = qrcode.QRCode(box_size=10, border=2)
-    qr.add_data(var)
-    qr.make(fit=True)
-    img = qr.make_image(fill_color="black", back_color="white")
-    img.save(path_simpan)
-
-    # Kembalikan path lengkap untuk disimpan di Excel baru (gunakan double backslash untuk Word)
-    path_absolut = os.path.abspath(path_simpan)
-    return path_absolut.replace("\\", "\\\\")
+        # Kembalikan path lengkap untuk disimpan di Excel baru (gunakan double backslash untuk Word)
+        path_absolut = os.path.abspath(path_simpan)
+        instance.log_message(f'Nama file: {namafile}')
+        instance.log_message(f'Isi QR: {var}')
+        instance.log_message(f'Tersimpan di path: {path_absolut}','green_tag')
+        instance.isdone=1
+        return path_absolut.replace("\\", "\\\\")
+    except Exception as e:
+        instance.log_message(f'Err: {e}','red_tag')
 
 def gen_mergemail(instance, var, nama=None, data_qr=None, cfg={}, output_name=''):
     """Mail merge dari template png mengikuti cfg/config dan isian berdasarkan csv"""
@@ -285,6 +295,7 @@ def seedata(instance, var):
 
     instance.log_message("Done. Please enlarge the window")
     instance.isdone = 1
+    # isdone(instance, page=instance.page, output=None, navigate_ui=True)
 
 def reset_statuswork(instance, var):
     """Cek file CSV & kolom status_work, lalu kosongkan isinya jika ada minimal 1 nilai TRUE / 'True' / True."""
@@ -310,9 +321,3 @@ def reset_statuswork(instance, var):
         instance.log_message(f"ERROR: {e}", tag="red_tag")
     finally:
         instance.isdone = 1
-
-def getrandom(instance, var):
-    import random
-    instance.isdone=0
-    instance.log_message(f'Random number generated: {random.randint(0,100)}')
-    instance.isdone = 1

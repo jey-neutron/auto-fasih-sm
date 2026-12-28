@@ -78,7 +78,8 @@ def main():
     root = os.path.dirname(admin_dir)
 
     if args.exe:
-        main_py = os.path.join(root, "core", "Auto_Fasih_SM_dev.py")
+        # main_py = os.path.join(root, "core", "Auto_Fasih_SM_dev.py")
+        main_py = os.path.join(root, "Auto_Fasih_SM_dev.py")
         exe_ver = read_ver(main_py)
         if exe_ver != args.exe:
             print(f"[PERINGATAN] EXE_VERSION di main ({exe_ver}) != argumen --exe ({args.exe})")

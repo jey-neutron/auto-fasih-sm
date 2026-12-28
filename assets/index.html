@@ -146,7 +146,16 @@
             animation: loadingMove 2s infinite linear;
         }
 		
-		.back-btn {
+        .btn-group {
+            display: flex;
+            justify-content: center; /* Membuat tombol berada di tengah */
+            align-items: center;
+            gap: 12px;
+            flex-wrap: wrap;
+            width: 100%; /* Memastikan wadah selebar layar/parent-nya */
+        }
+
+        .back-btn {
             background-color: transparent;
             color: var(--accent-done);
             border: 2px solid var(--accent-done);
@@ -158,9 +167,15 @@
             transition: all 0.3s ease;
         }
 
-        .back-btn.oren{
+        .back-btn.oren {
             color: var(--accent-ready);
             border: 2px solid var(--accent-ready);
+        }
+
+        /* Varian merah/tutup untuk tombol Tutup Tab */
+        .back-btn.close-btn {
+            color: var(--accent-error, #ff4d4d); /* Pakai variabel error Anda jika ada, atau fallback ke merah */
+            border: 2px solid var(--accent-error, #ff4d4d);
         }
         
         .back-btn:hover {
@@ -169,9 +184,16 @@
             box-shadow: 0 0 15px rgba(0, 245, 212, 0.4);
         }
 
-        .back-btn:hover.oren{
+        .back-btn.oren:hover {
             background-color: var(--accent-ready);
+            color: var(--bg-color);
             box-shadow: 0 0 15px rgba(245, 196, 0, 0.4);
+        }
+
+        .back-btn.close-btn:hover {
+            background-color: var(--accent-error, #ff4d4d);
+            color: var(--bg-color);
+            box-shadow: 0 0 15px rgba(255, 77, 77, 0.4);
         }
         
         /* KUMPULAN ANIMASI */
@@ -232,8 +254,12 @@
 </svg>
             </div>
             <h1>Welcome to Auto-Fasih-SM</h1>
-            <p>Sistem otomatisasi telah siap. Bot akan segera mengambil alih peramban ini dalam beberapa saat. Atau kembali ke halaman sebelumnya</p>
-            <button class="back-btn oren" onclick="history.back()">Kembali</button>
+            <p>Sistem otomatisasi telah siap. Silakan kembali ke tab halaman sebelumnya.</p>
+            <!-- <button class="back-btn oren" onclick="history.back()">Kembali</button> -->
+            <div class="btn-group">
+                <!-- <button class="back-btn oren" onclick="history.back()">Kembali</button> -->
+                <button class="back-btn close-btn oren" onclick="closeCurrentTab()">Tutup Tab</button>
+            </div>
         </div>
 
         <!-- ================= KONDISI 2: RUNNING (SEDANG JALAN) ================= -->
@@ -264,7 +290,7 @@
 </svg>
             </div>
             <h1>Browser Ini Sedang Dikontrol Bot</h1>
-            <p>Proses otomatisasi sedang berjalan. Mohon tidak menutup jendela ini hingga seluruh instruksi selesai dieksekusi.</p>
+            <p>Proses otomatisasi sedang berjalan. Mohon tidak menutup tab-tab hingga seluruh instruksi selesai dieksekusi.</p>
             <div class="loading-container">
                 <div class="loading-bar"></div>
             </div>
@@ -298,8 +324,12 @@
 </svg>
             </div>
             <h1>Proses Selesai</h1>
-            <p>Semua instruksi bot telah sukses dieksekusi. Anda aman untuk menutup jendela browser ini atau kembali ke halaman sebelumnya.</p>
-			<button class="back-btn" onclick="history.back()">Kembali</button>
+            <p>Semua instruksi bot telah sukses dieksekusi. Anda aman untuk menutup browser ini atau kembali ke tab halaman sebelumnya.</p>
+			<!-- <button class="back-btn" onclick="goBackOrClose()">Kembali</button> -->
+            <div class="btn-group">
+                <button class="back-btn" onclick="history.back()">Kembali</button>
+                <button class="back-btn close-btn" onclick="closeCurrentTab()">Tutup Tab</button>
+            </div>
         </div>
 
     </div>
@@ -308,6 +338,16 @@
     <script>
         function setStatus(status) {
             document.body.setAttribute('data-status', status);
+        }
+        function closeCurrentTab() {
+            window.close();
+            
+            // Cadangan jika browser memblokir penutupan tab (misal tab dibuka manual oleh user)
+            setTimeout(() => {
+                if (!window.closed) {
+                    alert("Browser memblokir penutupan tab otomatis. Silakan tutup tab ini secara manual (Ctrl+W / Cmd+W).");
+                }
+            }, 150);
         }
     </script>
 </body>

@@ -12,7 +12,8 @@ import os
 HERE = Path(__file__).resolve().parent
 ROOT_DIR = HERE.parent if HERE.name.lower() == "core" else HERE
 
-MAIN_SCRIPT = HERE / "Auto_Fasih_SM_dev.py"
+# MAIN_SCRIPT = HERE / "Auto_Fasih_SM_dev.py"
+MAIN_SCRIPT = ROOT_DIR / "Auto_Fasih_SM_dev.py"
 CORE_SCRIPT = HERE / "core.py"
 PLUGINS_DIR = ROOT_DIR / "plugins"
 ASSETS_DIR = ROOT_DIR / "assets"
@@ -53,6 +54,7 @@ cmd = [
     "--paths", str(HERE),
     "--add-data", f"{ASSETS_DIR}{os.pathsep}assets",
     f"--icon={ICON_PATH}",
+    "--name", "Auto_Fasih_SM",
 ]
 
 # Modul lokal yang tetap di luar .exe (jangan ikut di-bundle)

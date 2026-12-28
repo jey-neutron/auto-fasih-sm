@@ -1,12 +1,9 @@
 # --- intro
 import sys
 import os
-if not getattr(sys, "frozen", False):
-    _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-    if _SCRIPT_DIR not in sys.path:
-        sys.path.insert(0, _SCRIPT_DIR)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),"core"))
 import pluginloader, updater
-EXE_VERSION = 'v3.1.0'
+EXE_VERSION = 'v3.2.0'
 updater.MANIFEST_URL = "https://raw.githubusercontent.com/jey-neutron/auto-fasih-sm/masterv3/version.json"
 # ---
 import subprocess
@@ -20,6 +17,8 @@ import re
 from tkinter import messagebox as msg  # Pastikan untuk mengimpor messagebox Tkinter
 from PIL import Image, ImageTk
 import json
+import ctypes
+from ctypes import wintypes
 #import traceback
 #import pyotp
 
@@ -28,6 +27,15 @@ try:
     windll.shcore.SetProcessDpiAwareness(1)
 except: 
     pass
+
+if getattr(sys, "frozen", False):
+    # Jika berjalan sebagai .exe -> ambil folder yang sama dengan file .exe
+    _TARGET_DIR = os.path.dirname(os.path.abspath(sys.executable))
+else:
+    # Jika berjalan sebagai .py -> ambil folder .py lalu naik 1 tingkat (parent folder)
+    _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+    # _TARGET_DIR = os.path.dirname(_SCRIPT_DIR)
+    _TARGET_DIR = _SCRIPT_DIR
 
 def initlib(callback):
     # var global to store library var
@@ -155,6 +163,7 @@ class AutoApp:
         self.helper = helper
         self.playwright_instance = None
         self.page = None
+        self.ctx = None
         self.isdone = None
         self.pilsep = tk.StringVar(value=",")
         self.var1 = None #var kosong buat next if needed
@@ -170,9 +179,16 @@ class AutoApp:
         master.title(f"Auto-Fasih-SM {appver(self)}")
         master.iconbitmap(icon)
         master.geometry("480x800") # Ukuran awal yang sedikit lebih proporsional
+        self.topmost_var = tk.BooleanVar(value=True)
         master.attributes("-topmost", True) # Selalu di atas
+        self.context_menu = tk.Menu(master, tearoff=0)
+        self.context_menu.add_checkbutton(label="Keep on top", variable=self.topmost_var, command=self.apply_topmost)
+        master.bind_all("<Button-3>", self.show_context_menu)
         master.resizable(True, True) # Memungkinkan resize
         master.configure(bg=self.BG_MAIN)
+
+        # Aktifkan menu klik kanan title bar (hanya berjalan di Windows)
+        # self.setup_titlebar_topmost_menu(master)
 
         master.protocol("WM_DELETE_WINDOW", self.on_closing)
 
@@ -469,6 +485,8 @@ class AutoApp:
         # Log pesan awal
         self.log_message("Aplikasi dimulai. Selamat datang!")
         self.log_message(f"Using akun {msgsso}")
+        self.log_message(f"Pilih fungsi 'help' dan Run Function pada NonApprov untuk bantuan")
+        # self.log_message(f"Path: {_SCRIPT_DIR}")
         # Set pilihan awal
         self.rw1.select()
         self.update_label_sep()
@@ -482,12 +500,29 @@ class AutoApp:
         master.after(1500, self.cek_update)
 
     def bind_external(self, funcs):
-        global external_funcs, __mainfunc, __get_list_data, __loginsso, exclude_fun_list
+        global external_funcs, __mainfunc, __get_list_data, __loginsso, exclude_fun_list, __gotolink, __isdone, __core_check
         external_funcs = funcs
         __mainfunc = funcs.get('__mainfunc')
         __get_list_data = funcs.get('__get_list_data')
         __loginsso = funcs.get('__loginsso')
+        __gotolink = funcs.get('__gotolink')
+        __isdone = funcs.get('isdone')
+        __core_check = funcs.get('__check_isdone')
         exclude_fun_list = funcs['help'](self)
+
+    ## --- Menu klik kanan ---
+    def show_context_menu(self, event):
+        try:
+            self.context_menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self.context_menu.grab_release()
+
+    def apply_topmost(self):
+        aktif = self.topmost_var.get()
+        self.master.attributes("-topmost", aktif)
+        log_window = getattr(self, "log_window", None)
+        if log_window:
+            log_window.attributes("-topmost", aktif)
 
     ## --- Utility Function log area ---
     def create_log_area(self, parent):
@@ -554,7 +589,7 @@ class AutoApp:
             self.log_window = tk.Toplevel(self.master)
             self.log_window.title("Log Aktivitas")
             self.log_window.iconbitmap(icon)
-            self.log_window.attributes("-topmost", True)
+            self.log_window.attributes("-topmost", self.topmost_var.get())
             self.log_window.protocol("WM_DELETE_WINDOW", self.toggle_log_window)
             
             # self.log_area = self.create_log_area(self.log_window)
@@ -965,11 +1000,15 @@ class AutoApp:
     def update_label_vwrite(self):
         """Fungsi yang dipanggil saat radiobutton write csv diklik."""
         filenama = self.filename_listdata.get()
-        def _csv_exists(self, filename="data.csv"):
-            base_dir = pluginloader.find_base_dir()
-            # Cek di folder utama (sejajar exe/script), lalu fallback ke subfolder 'dist' jika ada
-            for candidate in (os.path.join(base_dir, filename), os.path.join(base_dir, "dist", filename)):
-                if os.path.exists(candidate):
+        def _csv_exists(filename="data.csv"):
+            a = os.path.join(_TARGET_DIR, filename)
+            for candidate in (
+                os.path.join(_TARGET_DIR, filename),
+                os.path.join(_TARGET_DIR, "dist", filename),
+                os.path.join(_TARGET_DIR, "core", filename),
+                os.path.join(_TARGET_DIR, "plugins", filename),
+            ):
+                if os.path.isfile(candidate):
                     return True
             return False
         if self.vwrite.get() == 1:
@@ -979,7 +1018,7 @@ class AutoApp:
         else:
             self.rw2.config(fg=self.FG_MAIN)
             self.rw1.config(fg=self.FG_MUTED)
-            if self._csv_exists(filenama):
+            if _csv_exists(filenama):
                 self.log_message(f"- Write csv terpilih: Append to {filenama}")
             else:
                 self.log_message(f"{filenama} tidak ditemukan, harap pilih 'Rewrite'", tag="red_tag")
@@ -1021,9 +1060,8 @@ class AutoApp:
             #     current_dir = os.path.dirname(sys.executable)
             # else:
             #     current_dir = os.path.dirname(os.path.abspath(__file__))
-            current_dir = os.path.dirname(os.path.abspath(sys.argv[0]))
-            path1 = os.path.join(current_dir, 'tempuser.txt')
-            path2 = os.path.join(current_dir, 'tempuserJN.txt')
+            path1 = os.path.join(_TARGET_DIR, 'tempuser.txt')
+            path2 = os.path.join(_TARGET_DIR, 'tempuserJN.txt')
             path = path2 if os.path.exists(path2) else (path1 if os.path.exists(path1) else None)
 
             #if not os.path.exists(path1):
@@ -1114,10 +1152,9 @@ class AutoApp:
 
     # --- Browser App Functions ---
     def open_browser(self):
-        self.set_button_disabled(self.btn_open_link ,disabled=False, active_bg=self.ACCENT_BLUE_DARK)
+        self.set_button_disabled(self.btn_open_link, disabled=False, active_bg=self.ACCENT_BLUE_DARK)
         self.log_message("Perintah: Membuka browser.")
         try:
-            # self.driver = webdriver.Chrome() # Selenium akan otomatis mencari & mendownload ChromeDriver yang sesuai
             if self.playwright_instance is None:
                 self.playwright_instance = sync_playwright().start()
 
@@ -1128,67 +1165,91 @@ class AutoApp:
                     self.page.goto(self.getassets('index.html'))
                     self.change_status("STATUS: Browser Ready", color="green")
                     self.log_message("Ready for action.")
+                    self.log_message("Silakan klik ulang bila ada yang stuck/ingin reconnect")
                     return
-            try:
-                # 1. Coba hubungkan ke browser yang sudah ada
-                self.log_message("Mengecek browser yang terbuka...")
-                self.browser = self.playwright_instance.chromium.connect_over_cdp(self.CHROME_PORT)                    
-                self.page = self.browser.contexts[0].pages[0]
 
-                # self.page.goto('https://www.google.com')
-                self.page.goto(self.getassets('index.html'))
-                self.page.wait_for_load_state("load")
-                self.page.wait_for_timeout(2000)
-                history_length = self.page.evaluate("window.history.length")
-                if history_length > 1:
-                    try:
-                        self.page.go_back(timeout=3000)
-                    except Exception:
-                        pass
-                else: pass
+            try:
+                self.log_message("Mengecek browser yang terbuka...")
+                self.browser = self.playwright_instance.chromium.connect_over_cdp(self.CHROME_PORT)
+                ctx = self.browser.contexts[0] if self.browser.contexts else self.browser.new_context()
+                self.ctx=ctx
+
+                # Cari tab kerja yang bukan index.html; jika cuma ada UI, buat tab baru
+                ui_asset = self.getassets('index.html') or ""
+                work_page = None
+                for pg in ctx.pages:
+                    u = pg.url or ""
+                    if u and not u.startswith("file://") and "index.html" not in u.lower():
+                        work_page = pg
+                        break
+                if work_page is None:
+                    work_page = ctx.new_page()
+
+                self.page = work_page
+
+                # Buka/pakai tab UI terpisah tanpa menimpa tab kerja & tanpa go_back()
+                ui_page = None
+                for pg in ctx.pages:
+                    u = pg.url or ""
+                    if ui_asset and u.startswith(ui_asset):
+                        ui_page = pg
+                        break
+                if ui_page is None:
+                    ui_page = ctx.new_page()
+                    if ui_asset:
+                        ui_page.goto(ui_asset, wait_until="domcontentloaded", timeout=15000)
+
+                # try:
+                #     work_page.bring_to_front()
+                # except Exception:
+                #     pass
 
                 self.change_status("STATUS: Browser Ready", color="green")
-                self.log_message("Berhasil terhubung ke browser yang sudah ada!")
-                self.log_message("Ready for action.")
-                
-            except PlaywrightError as e:
-                # 2. Jika gagal (browser belum dibuka), luncurkan browser baru dari nol
-                # self.log_message(f"ERROR: ({str(e).split('Call:')[0]})")    
+                self.log_message("Berhasil terhubung ke browser (tab UI dipisah dari tab kerja)!")
+                self.log_message("Ready for action. Pakai aja tab pertama!",'green_tag')
+                self.log_message("Silakan klik ulang bila ada yang stuck/ingin reconnect")
+
+            except PlaywrightError:
                 self.log_message("Browser not found. Open new...")
-                # self.browser = p.chromium.launch(headless=False)
-                # Opsional: Jika ingin otomatis membuka Chrome asli Anda lewat script,
-                # gunakan baris di bawah ini menggantikan p.chromium.launch:
                 exe = self.BROWSER_PATH or ("chrome.exe" if self.BROWSER_TYPE == "chrome" else "chromium.exe")
-                subprocess.Popen(f'start "" "{exe}" --remote-debugging-port={self.PORT} --user-data-dir="C:\\chrometemp"', shell=True)
-                #subprocess.Popen(r'start chrome.exe --remote-debugging-port=9222 --user-data-dir="C:\chrometemp"', shell=True)
-                time.sleep(3)
-                # Loop sampai port aktif
+                subprocess.Popen(
+                    f'start "" "{exe}" --remote-debugging-port={self.PORT} --user-data-dir="C:\\chrometemp"',
+                    shell=True,
+                )
                 port_siap = False
-                while not port_siap:
+                deadline = time.monotonic() + 20
+                while not port_siap and time.monotonic() < deadline:
                     try:
-                        with socket.create_connection(("127.0.0.1", self.PORT), timeout=5):
+                        with socket.create_connection(("127.0.0.1", self.PORT), timeout=2):
                             port_siap = True
-                    except (ConnectionRefusedError, socket.timeout):
-                        time.sleep(0.5) # Cek ulang setiap 0.5 detik
-                try:
-                    self.browser = self.playwright_instance.chromium.connect_over_cdp(self.CHROME_PORT)
-                    context = self.browser.contexts[0] if self.browser.contexts else self.browser.new_context()
-                    self.page = context.pages[0] if context.pages else context.new_page()
-                    self.page.goto(self.getassets('index.html'))
-                    self.change_status("STATUS: Browser Ready", color="green")
-                    self.log_message("Berhasil terhubung ke browser baru!")
-                    self.log_message("Ready for action.")
-                except Exception:
-                    self.log_message("Gagal terhubung ke Chrome. Pastikan port 9222 tidak diblokir. Coba Start Browser lagi")
+                    except (ConnectionRefusedError, socket.timeout, OSError):
+                        time.sleep(0.5)
+
+                if not port_siap:
+                    self.log_message("Gagal terhubung ke Chrome. Pastikan port 9222 tidak diblokir.", "red_tag")
                     self.change_status("STATUS: Browser not terhubung", color="red")
-                    
-            except Exception as e:
-                self.change_status("STATUS: Browser Error", color="red")
-                self.log_message(f"ERROR: ({str(e).split('Stacktrace:')[0]})", tag="red_tag")    
-                
+                    return
+
+                self.browser = self.playwright_instance.chromium.connect_over_cdp(self.CHROME_PORT)
+                ctx = self.browser.contexts[0] if self.browser.contexts else self.browser.new_context()
+                self.ctx=ctx
+                self.page = ctx.pages[0] if ctx.pages else ctx.new_page()
+                ui_page = ctx.new_page()
+                ui_asset = self.getassets('index.html')
+                if ui_asset:
+                    ui_page.goto(ui_asset, wait_until="domcontentloaded", timeout=15000)
+                # try:
+                #     self.page.bring_to_front()
+                # except Exception:
+                #     pass
+                self.change_status("STATUS: Browser Ready", color="green")
+                self.log_message("Berhasil terhubung ke browser baru!")
+                self.log_message("Ready for action. Pakai tab yg pertama!",'green_tag')
+                self.log_message("Silakan klik ulang bila ada yang stuck/ingin reconnect")
+
         except Exception as e:
             self.change_status("STATUS: Browser Error", color="red")
-            self.log_message(f"ERROR: Gagal membuka browser. ({str(e).split('Stacktrace:')[0]})", tag="red_tag")    
+            self.log_message(f"ERROR: Gagal membuka browser. ({str(e).split('Stacktrace:')[0]})", tag="red_tag")
 
     def close_port_9222(self):
         try:
@@ -1234,61 +1295,71 @@ class AutoApp:
         self.log_message("Browser telah ditutup.")
 
     # Menangani tombol close (X) pada jendela Tkinter agar bersih
-    def on_closing(self):
-        # Menutup jendela Tkinter dengan bersih
-        self.master.destroy()
+    def on_closing(self, tunggu=0):
+        if tunggu == 0 and getattr(self, "closing", False):
+            return
+        self.closing = True
+        sibuk = self.thread is not None and self.thread.is_alive()
+        if sibuk:
+            self.stop_event.set()
+            if tunggu < 30:  # beri waktu maks 15 detik
+                self.change_status("STATUS: Menghentikan proses...", color="red")
+                self.master.after(500, self.on_closing, tunggu + 1)
+                return
         if self.playwright_instance:
-            self.playwright_instance.stop()
-        # Memastikan proses Python keluar dengan kode 0 (sukses)
+            try:
+                self.playwright_instance.stop()
+            except Exception:
+                pass
+        self.master.destroy()
+        if sibuk:
+            os._exit(0)  # thread masih nyangkut, paksa keluar
         sys.exit(0)
 
     def open_link_in_browser(self):
-        link = self.link_entry.get()
-        if not link.startswith("http"):
-            link = "https://" + link
-        if link and link != "https://fasih-sm.bps.go.id/survey-xx":
-            self.change_status("STATUS: Menuju link...", color="blue")
-            self.log_message(f"Menuju link dengan SSO: {self.username_entry.get()}")
-            self.log_message(f"Target link: {link}")
-            # try:
-                # try login sso disini
-                # Validasi sederhana
-                #if "bps.go.id" in self.driver.current_url:
-            if "bps.go.id" in link:
-                if self.username_entry.get() in ["Masukkan Username...", "jey.neutron" ,"unameSSO",""]:
-                    self.log_message("ERROR: Fungsi 1 dibatalkan. Username tidak valid.", "red_tag")
-                    return
-                self.thread = threading.Thread(target=__loginsso, args=(self, link))
-                self.thread.start()
-                # self.thread.join() # tunggu selese login sso selesai
-                def cek_thread_selesai():
-                    if self.thread.is_alive():
-                        # Jika masih jalan, cek lagi 100 milidetik kemudian (GUI tidak akan freeze)
-                        self.master.after(100, cek_thread_selesai)
-                    else:
-                        # Jika sudah selesai, baru jalankan goto
-                        lanjutkan_navigasi(link,openlink=False)
-                        
-                cek_thread_selesai()
-            
-            else: #jika ga login sso
-                lanjutkan_navigasi(link, openlink=True)
-                # pass
-            # end try login sso
-            def lanjutkan_navigasi(link, openlink=True):
-                if openlink:
-                    self.page.goto(link)
-                    self.log_message(f"Sukses: link target terbuka. Title Page: {self.page.title()}")
-                if "fasih-sm.bps.go.id" in link: 
-                    self.log_message("Silakan memilih survei sendiri sampai ke halaman list tabel data.")
-                self.log_message("Target link ready, waiting your action...", tag="green_tag")
-                self.change_status("STATUS: Target link ready, waiting your action...", color="green")
-
-            # except Exception as e:
-            #     self.change_status("STATUS: Error membuka link", color="red")
-            #     self.log_message(f"ERROR: Gagal membuka browser. Pastikan format link benar atau cek VPN. ({str(e).split('Stacktrace:')[0]})", tag="red_tag")
-        else:
+        link = (self.link_entry.get() or "").strip()
+        if not link or link == "https://fasih-sm.bps.go.id/survey-xx":
             self.log_message("PERINGATAN: Link belum diisi atau masih placeholder.", tag="red_tag")
+            return
+        if not link.startswith(("http://", "https://")):
+            link = "https://" + link
+
+        if self.thread and self.thread.is_alive():
+            self.log_message("ERROR: Masih ada proses yang berjalan.", "red_tag")
+            return
+
+        if "bps.go.id" in link and ("sso" in link or "accounts" in link):
+            if self.username_entry.get() in ["Masukkan Username...", "jey.neutron", "unameSSO", ""]:
+                self.log_message("ERROR: Goto Link dibatalkan. Username tidak valid.", "red_tag")
+                return
+
+        self.stop_event.clear()
+        self.change_status("STATUS: Menuju link...", color="blue")
+        self.log_message(f"Target link: {link}")
+
+        if callable(__gotolink):
+            def _worker():
+                pg = __gotolink(
+                    self,
+                    link,
+                    username=self.username_entry.get(),
+                    password=self.password_entry.get(),
+                )
+                def _after_ui():
+                    if pg is not None:
+                        self.page = pg
+                        if "fasih-sm.bps.go.id" in link:
+                            self.log_message("Silakan memilih survei sendiri sampai ke halaman list tabel data.")
+                        self.log_message("Target link ready, waiting your action...", tag="green_tag")
+                        self.change_status("STATUS: Target link ready, waiting your action...", color="green")
+                    else:
+                        self.change_status("STATUS: Error membuka link", color="red")
+                self.master.after(0, _after_ui)
+
+            self.thread = threading.Thread(target=_worker, daemon=True)
+            self.thread.start()
+        else:
+            self.log_message("ERROR: Fungsi __gotolink belum tersedia di core.py.", "red_tag")
 
     # --- Login SSO Function ---
     # pindah ke get_data.py
@@ -1324,7 +1395,7 @@ class AutoApp:
             self.isdone = 1
             self.log_message(f"ERROR: {e}...", tag="red_tag")
         # Mulai pengecekan berkala apakah sudah selesai
-        self.check_isdone()
+        self.check_isdone()    
 
     # --- Penunjang function 2 ---
     def parse_input(self, input_str):
@@ -1441,24 +1512,35 @@ class AutoApp:
         
     # check is done function
     def check_isdone(self):
-        if self.isdone != 1:
+        if callable(__core_check):  # logika ada di core.py
+            __core_check(self)
+            return
+        # fallback utk core.py lama
+        if self.isdone == 0:
             self.master.after(1000, self.check_isdone)
         else:
-            if self.page:
-                # return to idx done
-                self.page.goto(self.getassets('index.html'))
-                self.page.evaluate("document.body.setAttribute('data-status', 'done')")
-                # add go back if already done if any page open
-                history_length = self.page.evaluate("window.history.length")
-                if history_length > 1:
-                    try:
-                        self.page.go_back(timeout=3000)
-                    except Exception:
-                        pass
-                else: pass
-            self.log_message(f"Running program berhasil diproses. Cek file output", tag="green_tag")
-            self.change_status("STATUS: DONE! Running selesai", color="green")
-            self.set_button_disabled(self.btn_stop_app,disabled=True, active_bg=self.BG_INPUT)
+            if callable(__isdone):
+                if self.page:
+                    __isdone(self, page=self.page, output=True, navigate_ui=True, ctx=self.ctx)
+                else:
+                    __isdone(self, page=None, output=True, navigate_ui=True)
+            else:
+                self.log_message("ERROR: Fungsi __isdone belum tersedia di core.py.", "red_tag")
+            # if self.page:
+            #     # return to idx done
+            #     self.page.goto(self.getassets('index.html'))
+            #     self.page.evaluate("document.body.setAttribute('data-status', 'done')")
+            #     # add go back if already done if any page open
+            #     history_length = self.page.evaluate("window.history.length")
+            #     if history_length > 1:
+            #         try:
+            #             self.page.go_back(timeout=3000)
+            #         except Exception:
+            #             pass
+            #     else: pass
+            # self.log_message(f"Running program berhasil diproses. Cek file output", tag="green_tag")
+            # self.change_status("STATUS: DONE! Running selesai", color="green")
+            # self.set_button_disabled(self.btn_stop_app,disabled=True, active_bg=self.BG_INPUT)
 
     # check update app ver
     def cek_update(self, silent=True):
