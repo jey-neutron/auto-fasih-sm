@@ -1,6 +1,7 @@
 # --- intro
 import sys
 import os
+import argparse
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),"core"))
 import pluginloader, updater
 EXE_VERSION = 'v3.2.0'
@@ -1680,5 +1681,141 @@ def jalankan_aplikasi():
 
     splash.mainloop()
 
+# ====== MODE TERMINAL (--cli) ======
+def jalankan_terminal():
+    import inspect, urllib.request
+    from types import SimpleNamespace
+    from colorama import Fore, init
+
+    init(autoreset=True)
+    warna = {"red_tag": Fore.LIGHTRED_EX, "green_tag": Fore.LIGHTGREEN_EX, "orange_tag": Fore.YELLOW}
+
+    def log(teks, tag=None, *_, **__):
+        print(f"{warna.get(tag, '')}{teks}")
+
+    def abaikan(*_, **__):
+        pass
+
+    def isi(nilai):   # pengganti widget Entry/StringVar
+        return SimpleNamespace(get=lambda: nilai)
+
+    res = pluginloader.load_all()
+    core = sys.modules["core"]
+    for err in res.errors:
+        log(f"ERROR: {err}", "red_tag")
+
+    def buatapp(varlist,namafile,varmain='',sep=',', msg='RUNNING'):
+        log(f'--- {msg} DATA ON {namafile} | {varlist} ---','orange_tag')
+        return SimpleNamespace(
+            log_message=log, change_status=log, set_button_disabled=abaikan,
+            log_area=SimpleNamespace(insert=abaikan, see=abaikan),
+            getassets=AutoApp.getassets,
+            btn_stop_app=None, BG_INPUT=None, isdone=0, stop_event=threading.Event(),
+            var_input_entry0=isi(varlist), filename_entry=isi(namafile),
+            var_input_entry=isi(varmain), pilsep=isi(sep),
+        )
+
+    def konek():
+        return res.funcs["__get_playwright_page"]()   # (playwright, context, tab kerja)
+
+    def buka_browser(link):
+        try:
+            p, _, page = konek()
+            print("Terhubung ke browser yang sudah ada.")
+        except RuntimeError:
+            print("Belum ada browser, membuka baru...")
+            exe = core.BROWSER_PATH or "chrome.exe"
+            port = int(core.CHROME_PORT.rsplit(":", 1)[1])
+            subprocess.Popen(
+                f'start "" "{exe}" --remote-debugging-port={port} --user-data-dir="C:\\chrometemp" "{link}"',
+                shell=True,
+            )
+            for _ in range(15):
+                time.sleep(1)
+                try:
+                    p, _, page = konek()
+                    break
+                except RuntimeError:
+                    pass
+            else:
+                sys.exit("Gagal konek ke browser.")
+        try:
+            # tab ini juga yang nanti dipakai Get List Data
+            if not page.url.startswith(link):
+                page.goto(link, wait_until="domcontentloaded")
+        except Exception as e:
+            print("Buka halaman manual:", str(e)[:100])
+        finally:
+            p.stop()
+
+    def tunggu_halaman(link):
+        print("Silakan login, lalu buka:", link)
+        cocok = 0
+        while cocok < 3:   # harus stabil 3 detik, supaya tidak tertipu redirect SSO
+            time.sleep(1)
+            try:
+                with urllib.request.urlopen(core.CHROME_PORT + "/json/list", timeout=3) as r:
+                    tab = json.load(r)
+                ada = any(t.get("type") == "page" and t.get("url", "").startswith(link) for t in tab)
+            except OSError:
+                ada = False
+            cocok = cocok + 1 if ada else 0
+
+    def jalankan_getlist(app):
+        file_csv = app.filename_entry.get().strip()
+        var = app.var_input_entry0.get().strip()
+        sep = app.pilsep.get().strip()
+        #
+        mulai = time.time()
+        res.funcs["__get_list_data"](app, file_csv, "w", sep, var)
+        return os.path.exists(file_csv) and os.path.getmtime(file_csv) >= mulai - 2
+
+    def jalankan(app, namafun, *args):
+        """Jalankan fungsi core/plugin apa pun. 'instance' diisi otomatis."""
+        fn = res.funcs.get(namafun)
+        if not fn:
+            print(f"Fungsi '{namafun}' tidak ada di core/plugins")
+            return None
+        sig = inspect.signature(fn)
+        if next(iter(sig.parameters), None) == "instance":
+            args = (app, *args)
+        try:
+            sig.bind(*args)   # cek parameter sebelum dijalankan
+        except TypeError as e:
+            print(f"Parameter '{namafun}' tidak cocok ({e}). Bentuknya: {namafun}{sig}")
+            return None
+        return fn(*args)
+
+    FILE_CSV = "rlu.csv"
+    VAR_FUNC1 = "test:10"          # '' / 'getall' / 'getall:51' on getlistdata
+    # VAR_FUNC2 = ""                   # var extra on mainfunc
+    LINK = "http://127.0.0.1:8000"   # halaman tujuan setelah login
+
+    # try open browser, wait user refresh page, listen on linkpost, getlistdata, then seedata    
+    app = buatapp(varlist= VAR_FUNC1, namafile= FILE_CSV, msg='GETTING LIST')
+    buka_browser(link=LINK)
+    tunggu_halaman(link=LINK)
+    # if jalankan_getlist(app):
+    #     jalankan(app, 'seedata', '') #namafunc, *params
+    # else:
+    #     print("Get list data gagal, fungsi tidak dijalankan.")
+    jalankan_getlist(app)
+    time.sleep(3)
+
+    app2 = buatapp(varlist= VAR_FUNC1, namafile= 'rlk.csv', msg='GETTING LIST')
+    jalankan_getlist(app2)
+    
+    app3 = buatapp(varlist= '', namafile= 'merged.csv', msg='MERGING')
+    jalankan(app3,'merge_csv_files','row:rlk.csv,rlu.csv')
+
+
+
 if __name__ == '__main__':
-    jalankan_aplikasi()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--cli", action="store_true", help="Jalankan di terminal")
+    args = parser.parse_args()
+
+    if args.cli:
+        jalankan_terminal()
+    else:
+        jalankan_aplikasi()
