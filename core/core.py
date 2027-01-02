@@ -14,7 +14,7 @@ USER_BROWSER_PATH = r"C:\chrome-win\chrome.exe"
 # =====================================================================
 # KONFIGURASI SISTEM
 # =====================================================================
-CORE_VERSION = "v3.2.0"
+CORE_VERSION = "v3.2.1"
 APP_VERSION = CORE_VERSION  # alias, dipakai ver() & judul window
 
 # --- Request & worker ---
@@ -1556,38 +1556,54 @@ def __get_headers(page, target_url, reload=True, instance=None, exclude_suffix=N
         return True
 
     captured_req = []
-    if reload:
 
+    # dipindah dari blok else, dipakai kedua jalur
+    stop_evt = getattr(instance, "stop_event", None)
+    if stop_evt is None:
+        import inspect
+
+        fr = inspect.currentframe()
+        try:
+            while fr is not None:
+                inst = fr.f_locals.get("instance")
+                if inst is not None and hasattr(inst, "stop_event"):
+                    stop_evt = inst.stop_event
+                    break
+                fr = fr.f_back
+        finally:
+            del fr
+
+    if reload:
         def request_handler(request):
             if _match_url(request.url):
                 captured_req.append(request)
 
+        def _check_stop():
+            if stop_evt is not None and stop_evt.is_set():
+                raise InterruptedError("Process stopped by user.")
+
+        _check_stop()
         page.on("request", request_handler)
-        page.reload()
-        page.wait_for_load_state("networkidle")  # get semua req dlu
-        page.remove_listener("request", request_handler)  # remove listener save memori
+        try:
+            page.reload(wait_until="commit")
+            deadline = time.monotonic() + (TIMEOUT_REQUEST / 1000.0)
+            while True:
+                _check_stop()
+                try:
+                    page.wait_for_load_state("networkidle", timeout=500)  # get semua req dlu
+                    break
+                except PlaywrightTimeoutError:
+                    if time.monotonic() >= deadline:
+                        raise
+            _check_stop()
+        finally:
+            page.remove_listener("request", request_handler)  # remove listener save memori
+
         if not captured_req:
-            raise ValueError("No Match Request sent")
+            raise ValueError(f"No Match Request sent. Target: {target_url}")
         captured_req = captured_req[-1]
+
     else:
-        stop_evt = (
-            getattr(instance, "stop_event", None) if "instance" in locals() else None
-        )
-        # Cek stop_event dari frame pemanggil bila ada (signature __get_headers tetap sama)
-        if stop_evt is None:
-            import inspect
-
-            fr = inspect.currentframe()
-            try:
-                while fr is not None:
-                    inst = fr.f_locals.get("instance")
-                    if inst is not None and hasattr(inst, "stop_event"):
-                        stop_evt = inst.stop_event
-                        break
-                    fr = fr.f_back
-            finally:
-                del fr
-
         matched = []
 
         def _on_req(request):
@@ -1945,6 +1961,7 @@ def __row_mainfunc(
         log_msg_list.append((message, tag))
 
     class LogWrapper:
+        stop_event = instance.stop_event  # tambahan
         def log_message(self, msg, tag=None):
             log_local(msg, tag)
 
@@ -2014,7 +2031,8 @@ def __row_mainfunc(
                     return
 
             # 3. PROSES APPROVE / REJECT
-            if cekapprov != False:
+            # if cekapprov != False:
+            if cekapprov in (True, 'Reject'):
                 try:
                     if cekapprov == True:
                         payload = {

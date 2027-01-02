@@ -1,8 +1,8 @@
 {
   "core": {
-    "version": "v3.2.0",
+    "version": "v3.2.1",
     "url": "https://raw.githubusercontent.com/jey-neutron/auto-fasih-sm/masterv3/core/core.py",
-    "sha256": "bd9ae0ed0dc2d3425b1f0395a5bfb91c5e9c1febf89b10141e75620d4ac9899e"
+    "sha256": "0a3cfb85690f119a3f1854b4b698ccfc4336a1dd711c6622693da7cef8f04166"
   },
   "plugins": {
     "Gapi.py": {
@@ -21,9 +21,9 @@
       "sha256": "c12855b5e0686c53fae2554027bcf31aac814a09ff02fabc8d1341689a2531a5"
     },
     "kiap.py": {
-      "version": "v1.0.3",
+      "version": "v1.0.4",
       "url": "https://raw.githubusercontent.com/jey-neutron/auto-fasih-sm/masterv3/plugins/kiap.py",
-      "sha256": "0d49d9a1ef938b6ad50a43213a87aa8261ad6c48d8c998b0380fcd30357c8069"
+      "sha256": "db2098f3800fc6863b3a4502253c1aa63c3ebe1a0e466b7129591a11099b53a9"
     },
     "mitra.py": {
       "version": "v1.0.2",
